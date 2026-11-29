@@ -31,6 +31,12 @@ jobs:
           mkdir unpacked
           unzip -q NovaLink.zip -d unpacked
 
+      - name: Fix missing import
+        run: |
+          FILE=$(find unpacked -path '*/com/novalink/app/MainActivity.kt' | head -n 1)
+          sed -i '/^package /a import androidx.compose.runtime.saveable.rememberSaveable' "$FILE"
+          grep -n 'rememberSaveable' "$FILE"
+
       - name: Build debug APK
         run: |
           PROJECT_DIR=$(find "$GITHUB_WORKSPACE/unpacked" -name settings.gradle.kts -printf '%h\n' | head -n 1)
