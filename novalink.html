@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#05070f">
+<title>NOVA LINK</title>
+<style>
+:root{--a:#2f8bff;--c:#19e3ff;--v:#8b5cf6;--bg:#05070f;--card:rgba(18,28,56,.6);--card2:rgba(30,44,86,.7);--tx:#e8efff;--mut:#8da0cf;--line:rgba(120,160,255,.18);--bub:rgba(24,36,70,.85);--ok:#35e0a1;--bad:#ff6b81}
+:root[data-theme="light"]{--bg:#eef3fb;--card:rgba(255,255,255,.78);--card2:rgba(255,255,255,.95);--tx:#0c1630;--mut:#52638a;--line:rgba(12,22,48,.13);--bub:#fff}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--tx);font:15px/1.45 "Segoe UI",system-ui,-apple-system,Roboto,sans-serif;overflow:hidden}
+body:before{content:"";position:fixed;inset:0;background:radial-gradient(600px 380px at 85% -5%,rgba(139,92,246,.28),transparent 60%),radial-gradient(520px 380px at -10% 105%,rgba(25,227,255,.2),transparent 60%);pointer-events:none}
+svg.i{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+button,input,select{font:inherit;color:inherit}
+button{cursor:pointer;border:0;background:none}
+:focus-visible{outline:2px solid var(--c);outline-offset:2px}
+#app{position:relative;height:100dvh;display:flex;flex-direction:column;max-width:560px;margin:0 auto;padding-top:env(safe-area-inset-top)}
+header{display:flex;align-items:center;gap:10px;padding:12px 14px;min-height:56px}
+header h1{font-size:19px;margin:0;font-weight:700;letter-spacing:.01em;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+header h1 small{display:block;font-size:11.5px;font-weight:400;color:var(--mut)}
+.ib{width:40px;height:40px;border-radius:12px;display:grid;place-items:center;background:var(--card);border:1px solid var(--line)}
+.pill{font-size:12px;padding:5px 10px;border-radius:99px;border:1px solid var(--line);background:var(--card);color:var(--mut);display:flex;align-items:center;gap:6px;white-space:nowrap}
+.pill:before{content:"";width:8px;height:8px;border-radius:50%;background:var(--bad)}
+.pill.on:before{background:var(--ok);box-shadow:0 0 8px var(--ok)}
+main{flex:1;min-height:0;overflow-y:auto;padding:4px 14px 16px;position:relative}
+.glass{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:14px;margin-bottom:12px;-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px)}
+.glass h2{font-size:16px;margin:0 0 4px}
+.mut{color:var(--mut);font-size:13px}
+.btn{padding:11px 16px;border-radius:12px;font-weight:600;background:linear-gradient(135deg,var(--a),var(--v));color:#fff;display:inline-flex;align-items:center;gap:8px;justify-content:center}
+.btn.ghost{background:var(--card2);color:var(--tx);border:1px solid var(--line)}
+.btn.bad{background:linear-gradient(135deg,#ff4d6d,#c9184a)}
+.btn:disabled{opacity:.5}
+.row{display:flex;align-items:center;gap:12px;padding:11px 0;border-top:1px solid var(--line)}
+.row:first-of-type{border-top:0}
+.row>div{flex:1;min-width:0}
+.av{width:44px;height:44px;border-radius:14px;display:grid;place-items:center;font-weight:700;color:#fff;background:linear-gradient(135deg,var(--a),var(--v));flex:none}
+.av.g{background:linear-gradient(135deg,var(--v),var(--c))}
+.tag{font-size:11px;padding:2px 8px;border-radius:99px;background:rgba(139,92,246,.2);color:var(--v);border:1px solid rgba(139,92,246,.4)}
+:root[data-theme="dark"] .tag{color:#c4b0ff}
+nav{display:flex;padding:8px 8px calc(8px + env(safe-area-inset-bottom));border-top:1px solid var(--line);background:var(--card);-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px)}
+nav button{flex:1;display:flex;flex-direction:column;align-items:center;gap:2px;font-size:11.5px;color:var(--mut);padding:6px 0;border-radius:12px}
+nav button.on{color:var(--c)}
+nav button.on svg{filter:drop-shadow(0 0 6px var(--c))}
+body[data-chat="1"] nav{display:none}
+/* chat */
+.chat{display:flex;flex-direction:column;flex:1;min-height:0}
+body[data-chat="1"] main{display:flex;flex-direction:column;overflow:hidden}
+#msgs{flex:1;overflow-y:auto;padding:6px 14px;display:flex;flex-direction:column;gap:8px}
+.m{max-width:82%;padding:9px 12px;border-radius:18px 18px 18px 6px;background:var(--bub);border:1px solid var(--line);align-self:flex-start;word-wrap:break-word;overflow-wrap:anywhere}
+.m.me{align-self:flex-end;border-radius:18px 18px 6px 18px;background:linear-gradient(135deg,#1f6fff,#19b8ff 140%);border:0;color:#fff}
+.m .who{font-size:12px;font-weight:700;color:var(--c);margin-bottom:2px}
+.m .meta{font-size:11px;opacity:.7;margin-top:3px;display:flex;gap:8px;justify-content:flex-end}
+.m .q{font-size:12.5px;border-left:3px solid var(--c);padding:2px 8px;margin-bottom:5px;opacity:.85;background:rgba(0,0,0,.15);border-radius:6px}
+.m img,.m video{max-width:100%;border-radius:12px;display:block;max-height:260px}
+.m audio{width:230px;max-width:100%;height:38px}
+.m .acts{display:flex;gap:6px;margin-top:6px}
+.m .acts button{display:flex;align-items:center;gap:4px;font-size:12px;padding:4px 9px;border-radius:9px;background:rgba(0,0,0,.25);color:#fff}
+body.compact .m{padding:6px 10px}
+.fcard{display:flex;gap:10px;align-items:center}
+.fcard a{color:inherit}
+.composer{display:flex;align-items:center;gap:6px;padding:8px 10px calc(8px + env(safe-area-inset-bottom));border-top:1px solid var(--line);background:var(--card)}
+.composer input[type=text]{flex:1;min-width:0;padding:11px 14px;border-radius:22px;border:1px solid var(--line);background:var(--card2);outline:0}
+.composer .ib{background:none;border:0;width:38px;height:38px}
+.composer .send{background:linear-gradient(135deg,var(--a),var(--v));color:#fff;border-radius:50%;border:0}
+#emojis{display:flex;flex-wrap:wrap;gap:2px;padding:8px 10px;border-top:1px solid var(--line);background:var(--card)}
+#emojis button{font-size:24px;width:42px;height:40px}
+#replybar,#recbar{display:flex;align-items:center;gap:10px;padding:8px 14px;border-top:1px solid var(--line);background:var(--card);font-size:13px}
+#replybar span,#recbar span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--bad);animation:bl 1s infinite}
+.dot.p{animation:none;opacity:.4}
+[hidden]{display:none!important}
+.empty{text-align:center;color:var(--mut);margin:40px 20px}
+/* radar */
+.radar{position:relative;width:170px;height:170px;margin:6px auto 12px;border-radius:50%;border:1px solid var(--line);background:radial-gradient(circle,rgba(25,227,255,.12),transparent 70%);overflow:hidden}
+.radar:before,.radar:after{content:"";position:absolute;inset:25%;border-radius:50%;border:1px solid var(--line)}
+.radar:after{inset:44%}
+.radar i{position:absolute;inset:0;border-radius:50%;background:conic-gradient(from 0deg,rgba(25,227,255,.55),transparent 28%);opacity:0}
+.radar.scan i{opacity:1;animation:sp 1.6s linear infinite}
+.radar b{position:absolute;left:50%;top:50%;width:12px;height:12px;margin:-6px;border-radius:50%;background:var(--c);box-shadow:0 0 14px var(--c)}
+canvas#mesh{width:100%;height:330px;display:block;touch-action:none;border-radius:14px;background:rgba(0,0,0,.18)}
+/* sheet */
+#sheet{position:fixed;inset:0;z-index:20;display:none;align-items:flex-end;justify-content:center;background:rgba(0,0,0,.55)}
+#sheet.show{display:flex}
+#sheet .box{width:100%;max-width:560px;max-height:85dvh;overflow:auto;background:var(--bg);border:1px solid var(--line);border-radius:22px 22px 0 0;padding:18px 16px calc(18px + env(safe-area-inset-bottom));animation:up .22s ease-out}
+#sheet img.big{max-width:100%;max-height:70dvh;display:block;margin:0 auto;border-radius:12px}
+.sn{font:600 20px ui-monospace,Menlo,Consolas,monospace;letter-spacing:.06em;text-align:center;padding:12px;border-radius:12px;background:var(--card2);border:1px dashed var(--c);margin:10px 0}
+.seg{display:flex;gap:6px}
+.seg button{flex:1;padding:9px;border-radius:10px;border:1px solid var(--line);background:var(--card2)}
+.seg button.on{border-color:var(--c);color:var(--c)}
+input[type=checkbox]{width:44px;height:26px;appearance:none;-webkit-appearance:none;border-radius:99px;background:var(--line);position:relative;transition:.2s;flex:none}
+input[type=checkbox]:after{content:"";position:absolute;top:3px;left:3px;width:20px;height:20px;border-radius:50%;background:#fff;transition:.2s}
+input[type=checkbox]:checked{background:linear-gradient(135deg,var(--a),var(--c))}
+input[type=checkbox]:checked:after{left:21px}
+.txt{width:100%;padding:11px 14px;border-radius:12px;border:1px solid var(--line);background:var(--card2)}
+#toast{position:fixed;left:50%;bottom:90px;transform:translateX(-50%);max-width:88%;padding:10px 16px;border-radius:14px;background:var(--card2);border:1px solid var(--c);z-index:40;font-size:14px;display:none;text-align:center}
+/* splash */
+#splash{position:fixed;inset:0;z-index:50;background:var(--bg);display:grid;place-content:center;justify-items:center;gap:14px;transition:opacity .5s}
+#splash.out{opacity:0;pointer-events:none}
+#splash svg{width:120px;height:120px;overflow:visible}
+#splash .r{fill:none;stroke:var(--c);stroke-width:2;transform-origin:60px 60px;animation:sp 6s linear infinite;stroke-dasharray:60 20;filter:drop-shadow(0 0 6px var(--c))}
+#splash .r2{stroke:var(--v);animation-duration:9s;animation-direction:reverse}
+#splash h2{margin:0;font-size:28px;letter-spacing:.32em;text-indent:.32em;background:linear-gradient(90deg,var(--c),var(--a),var(--v));-webkit-background-clip:text;background-clip:text;color:transparent}
+#splash p{margin:0;color:var(--mut);font-size:13px}
+.hero{text-align:center}.orb{width:90px;height:90px;border-radius:50%;margin:2px auto 10px;background:radial-gradient(circle,var(--bad),transparent 70%);animation:bl 2.4s infinite}.orb.on{background:radial-gradient(circle,var(--ok),transparent 70%)}
+@keyframes sp{to{transform:rotate(360deg)}}
+@keyframes bl{50%{opacity:.25}}
+@keyframes up{from{transform:translateY(40px);opacity:0}}
+body.calm *{animation-duration:.001s!important;transition:none!important}
+@media (prefers-reduced-motion:reduce){#splash .r,.radar.scan i{animation-duration:12s}}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<symbol id="i-chat" viewBox="0 0 24 24"><path d="M21 12a8 8 0 0 1-11.6 7.1L3 21l1.9-5.4A8 8 0 1 1 21 12z"/></symbol>
+<symbol id="i-bt" viewBox="0 0 24 24"><path d="M7 7l10 10-5 5V2l5 5L7 17"/></symbol>
+<symbol id="i-mesh" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="8" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M8.3 7l7.2 1M7.2 8.2l3.6 7.6M16.8 10.2l-3.6 5.6"/></symbol>
+<symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+<symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9L7 7M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/></symbol>
+<symbol id="i-send" viewBox="0 0 24 24"><path d="M22 2L11 13M22 2l-7 20-4-9-9-4z"/></symbol>
+<symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4"/></symbol>
+<symbol id="i-clip" viewBox="0 0 24 24"><path d="M21 12l-8.5 8.5a5 5 0 0 1-7-7L14 5a3.5 3.5 0 0 1 5 5l-8.5 8.5a2 2 0 0 1-3-3L15 8"/></symbol>
+<symbol id="i-cam" viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></symbol>
+<symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol>
+<symbol id="i-smile" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 14s1.5 2 4 2 4-2 4-2M9 9.5h.01M15 9.5h.01"/></symbol>
+<symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></symbol>
+<symbol id="i-reply" viewBox="0 0 24 24"><path d="M9 14L4 9l5-5M4 9h10a6 6 0 0 1 6 6v3"/></symbol>
+<symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a1 1 0 0 1 1-1h10"/></symbol>
+<symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></symbol>
+<symbol id="i-pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></symbol>
+<symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4l13 8-13 8z"/></symbol>
+<symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+<symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></symbol>
+<symbol id="i-img" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.5"/><path d="M21 16l-5-5-8 9"/></symbol>
+<symbol id="i-file" viewBox="0 0 24 24"><path d="M6 3h8l5 5v13H6zM14 3v5h5"/></symbol>
+<symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+<symbol id="i-home" viewBox="0 0 24 24"><path d="M3 11l9-8 9 8v10h-6v-6H9v6H3z"/></symbol>
+<symbol id="i-pin" viewBox="0 0 24 24"><path d="M12 21s7-6.2 7-11a7 7 0 0 0-14 0c0 4.8 7 11 7 11z"/><circle cx="12" cy="10" r="2.5"/></symbol>
+<symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6zM9 12l2 2 4-4"/></symbol>
+</defs></svg>
+
+<div id="splash"><svg viewBox="0 0 120 120"><circle class="r" cx="60" cy="60" r="52"/><circle class="r r2" cx="60" cy="60" r="38"/><circle cx="60" cy="60" r="8" fill="var(--c)"/></svg><h2>NOVA LINK</h2><p>Android offline messenger · interactive prototype</p></div>
+
+<div id="app">
+<header><button class="ib" id="back" data-a="back" aria-label="Back" hidden><svg class="i"><use href="#i-back"/></svg></button><h1 id="title"></h1><button class="ib" id="clr" data-a="clearchat" aria-label="Clear conversation" hidden><svg class="i"><use href="#i-trash"/></svg></button><span class="pill" id="pill"></span></header>
+<main id="view"></main>
+<nav id="tabs">
+<button data-a="tab" data-t="home"><svg class="i"><use href="#i-home"/></svg>Home</button>
+<button data-a="tab" data-t="chats"><svg class="i"><use href="#i-chat"/></svg>Chats</button>
+<button data-a="tab" data-t="nearby"><svg class="i"><use href="#i-bt"/></svg>Nearby</button>
+<button data-a="tab" data-t="loc"><svg class="i"><use href="#i-pin"/></svg>Location</button>
+<button data-a="tab" data-t="settings"><svg class="i"><use href="#i-gear"/></svg>Settings</button>
+</nav>
+</div>
+<div id="sheet" data-a="closesheet"><div class="box" id="box"></div></div>
+<div id="toast" role="status"></div>
+
+<script>
+"use strict";
+var $=function(s){return document.querySelector(s)};
+var esc=function(s){return String(s).replace(/[&<>"']/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]})};
+var ic=function(n){return '<svg class="i"><use href="#i-'+n+'"/></svg>'};
+var store={get:function(k,d){try{var v=localStorage.getItem(k);return v?JSON.parse(v):d}catch(e){return d}},set:function(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}},del:function(k){try{localStorage.removeItem(k)}catch(e){}}};
+var S={tab:"home",sub:null,chat:null,sel:null,reply:null,scan:false,found:[],ob:0,
+ status:store.get("nl.status","Available"),
+ cfg:Object.assign({theme:"dark",name:"You",ts:true,compact:false,calm:false,notify:true,onboarded:false},store.get("nl.cfg",{})),
+ msgs:store.get("nl.msgs",{}),trusted:store.get("nl.trusted",{}),
+ loc:{watch:null,until:0,last:null,err:"",timer:null}};
+var STATUSES=["Available","Busy","Away","Offline"];
+var toastT;
+function toast(t){var e=$("#toast");e.textContent=t;e.style.display="block";clearTimeout(toastT);toastT=setTimeout(function(){e.style.display="none"},3500)}
+function fmtT(t){return new Date(t).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"})}
+function fmtD(t){return new Date(t).toLocaleString([],{month:"short",day:"numeric",hour:"2-digit",minute:"2-digit"})}
+function save(){store.set("nl.cfg",S.cfg)}
+function persist(){store.set("nl.msgs",S.msgs)}
+function persistT(){store.set("nl.trusted",S.trusted)}
+function applyCfg(){var t=S.cfg.theme;if(t==="system")t=matchMedia("(prefers-color-scheme: light)").matches?"light":"dark";document.documentElement.dataset.theme=t;document.body.classList.toggle("compact",!!S.cfg.compact);document.body.classList.toggle("calm",!!S.cfg.calm)}
+function linked(k){return S.found.some(function(f){return f.id===k&&f.state.indexOf("Connected")===0})}
+function connected(){return S.found.some(function(f){return f.state.indexOf("Connected")===0})}
+function chats(){var a=[{id:"n1",name:"Saved notes",sub:"Private to this device",dev:0}];
+ Object.keys(S.trusted).forEach(function(k){a.push({id:"t:"+k,name:S.trusted[k].name,sub:linked(k)?"BLE connected (raw link)":"Not connected · messages stay queued",dev:1})});return a}
+function chatOf(id){return chats().filter(function(c){return c.id===id})[0]}
+var TITLES={home:"NOVA LINK",chats:"Chats",nearby:"Nearby devices",loc:"Location",settings:"Settings",trusted:"Trusted devices"};
+
+/* ---------- render ---------- */
+function render(){
+ var c=S.chat?chatOf(S.chat):null;if(S.chat&&!c)S.chat=null;
+ document.body.dataset.chat=c?1:0;
+ $("#back").hidden=!(c||S.sub);$("#clr").hidden=!c;
+ $("#title").innerHTML=c?esc(c.name)+"<small>"+esc(c.sub)+"</small>":TITLES[S.sub||S.tab];
+ var p=$("#pill"),on=connected();p.className="pill"+(on?" on":"");p.textContent=on?"BLE device connected":"No radio link";
+ [].forEach.call(document.querySelectorAll("#tabs button"),function(b){b.className=b.dataset.t===S.tab?"on":""});
+ var v=$("#view");
+ if(c){v.innerHTML=chatView();v.style.padding="0";drawMsgs()}
+ else{v.style.padding="";v.innerHTML=S.sub==="trusted"?trustedView():({home:homeView,chats:chatsView,nearby:nearbyView,loc:locView,settings:settingsView})[S.tab]();v.scrollTop=0}
+}
+function row(l,r){return '<div class="row"><div>'+l+'</div><span class="mut" style="text-align:right">'+r+'</span></div>'}
+function homeView(){
+ var on=connected(),sup=!!navigator.bluetooth,d=S.found.filter(function(f){return f.state.indexOf("Connected")===0})[0];
+ var h='<div class="glass hero"><div class="orb'+(on?" on":"")+'"></div><h2>'+(on?"Raw BLE link active":"No link")+'</h2><p class="mut" style="margin:0">'+(on?"Connected to "+esc(d.name)+". This is a plain GATT connection, not NOVA LINK messaging.":"No device is connected. Use Nearby to select a BLE device.")+'</p></div>';
+ h+='<div class="glass" style="padding:4px 14px">'+row("<b>Bluetooth</b>",sup?"Web Bluetooth available":"Not supported here")+row("<b>Wi-Fi Direct</b>","Not available in a browser")+row("<b>Active transport</b>",on?"BLE (GATT)":"None")+row("<b>Trusted devices</b>",Object.keys(S.trusted).length)+row("<b>Location sharing</b>",S.loc.watch!==null?"On":"Off")+'</div>';
+ h+='<div class="glass"><h2>My status</h2><div class="seg" style="margin:8px 0">'+STATUSES.map(function(s){return'<button data-a="status" data-v="'+s+'" class="'+(S.status===s?"on":"")+'">'+s+'</button>'}).join("")+'</div><p class="mut" style="margin:0">Saved on this device. It would be sent to a trusted device once a NOVA LINK link exists; nothing is sent now.</p></div>';
+ h+='<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" data-a="goto" data-t="chats">'+ic("chat")+'Chats</button><button class="btn ghost" data-a="goto" data-t="nearby">'+ic("bt")+'Nearby</button><button class="btn ghost" data-a="goto" data-t="home" data-s="trusted">'+ic("shield")+'Trusted</button></div>';
+ return h
+}
+function chatsView(){
+ var h='<input class="txt" id="q" placeholder="Search all messages" aria-label="Search messages" style="margin-bottom:12px"><div id="sr"></div><div class="glass" style="padding:4px 14px">';
+ chats().forEach(function(c){var L=S.msgs[c.id]||[],l=L[L.length-1];
+  h+='<div class="row" data-a="chat" data-id="'+esc(c.id)+'" style="cursor:pointer"><div class="av'+(c.dev?" g":"")+'">'+esc(c.name[0].toUpperCase())+'</div><div><b>'+esc(c.name)+'</b><div class="mut" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(l?l.text:c.sub)+'</div></div><span class="mut">'+(l?fmtT(l.ts):"")+'</span></div>'});
+ return h+'</div>'+(Object.keys(S.trusted).length?"":'<p class="mut">Chats with other phones appear here after you add a trusted device on Nearby. Messages to them stay queued because this file has no NOVA LINK link.</p>')
+}
+function runSearch(q){q=q.trim().toLowerCase();if(!q)return"";var out=[];
+ chats().forEach(function(c){(S.msgs[c.id]||[]).forEach(function(m){if(m.text.toLowerCase().indexOf(q)>=0)out.push({c:c,m:m})})});
+ return out.length?'<div class="glass" style="padding:4px 14px">'+out.map(function(r){return'<div class="row" data-a="chat" data-id="'+esc(r.c.id)+'" style="cursor:pointer"><div><b>'+esc(r.c.name)+'</b><div class="mut">'+esc(r.m.text)+'</div></div><span class="mut">'+fmtT(r.m.ts)+'</span></div>'}).join("")+'</div>':'<p class="mut">No matches.</p>'}
+function chatView(){
+ var em=["😀","😂","😍","👍","🙏","🔥","🎉","❤️","😎","🤝","📡","🔒","✅","⚡","😢","🤔","👋","🚀","🌐","💬"];
+ return '<div class="chat"><div id="msgs"></div><div id="replybar" hidden></div><div id="emojis" hidden>'+em.map(function(e){return'<button data-a="emoji" data-e="'+e+'" aria-label="Insert emoji">'+e+'</button>'}).join("")+'</div><div class="composer"><input type="text" id="txt" placeholder="Message" autocomplete="off" aria-label="Message"><button class="ib" data-a="emojis" aria-label="Emoji">'+ic("smile")+'</button><button class="ib send" data-a="send" aria-label="Send">'+ic("send")+'</button></div></div>'
+}
+function msgHtml(m,L,c){
+ var h='<div class="m me" data-a="sel" data-id="'+m.id+'">';
+ if(m.reply){var q=L.filter(function(x){return x.id===m.reply})[0];if(q)h+='<div class="q">'+esc(q.text)+'</div>'}
+ h+=esc(m.text)+'<div class="meta">'+(S.cfg.ts?'<span>'+fmtT(m.ts)+'</span>':"")+'<span>'+(c.dev?"Queued · not delivered":"Saved on this device")+'</span></div>';
+ if(S.sel===m.id)h+='<div class="acts"><button data-a="reply" data-id="'+m.id+'">'+ic("reply")+'Reply</button><button data-a="copy" data-id="'+m.id+'">'+ic("copy")+'Copy</button><button data-a="del" data-id="'+m.id+'">'+ic("trash")+'Delete</button></div>';
+ return h+'</div>'}
+function drawMsgs(keep){var el=$("#msgs");if(!el)return;var L=S.msgs[S.chat]||[],c=chatOf(S.chat),y=el.scrollTop;
+ el.innerHTML=L.length?L.map(function(m){return msgHtml(m,L,c)}).join(""):'<p class="empty">'+(c.dev?"No messages yet. Messages you write stay queued until a NOVA LINK connection exists.":"No notes yet. Write one below.")+'</p>';
+ el.scrollTop=keep?y:el.scrollHeight}
+function drawReply(){var e=$("#replybar");if(!e)return;var m=S.reply&&(S.msgs[S.chat]||[]).filter(function(x){return x.id===S.reply})[0];
+ if(!m){S.reply=null;e.hidden=true;return}
+ e.hidden=false;e.innerHTML=ic("reply")+'<span>Replying to: '+esc(m.text)+'</span><button class="ib" data-a="cancelreply" aria-label="Cancel reply" style="width:32px;height:32px">'+ic("x")+'</button>'}
+function sendText(){var t=$("#txt");if(!t)return;var v=t.value.trim();if(!v)return;t.value="";
+ var m={id:Date.now()+Math.random(),text:v,ts:Date.now(),reply:S.reply};(S.msgs[S.chat]=S.msgs[S.chat]||[]).push(m);S.reply=null;S.sel=null;persist();drawMsgs();drawReply()}
+
+/* ---------- nearby / trusted ---------- */
+function nearbyView(){
+ var sup=!!navigator.bluetooth;
+ var h='<div class="glass"><div class="radar'+(S.scan?" scan":"")+'"><i></i><b></b></div><h2>Bluetooth in this browser</h2><p class="mut" style="margin:0 0 10px">'+(sup?"Web Bluetooth is available. You can pick one nearby BLE device and open a GATT connection to it.":"Web Bluetooth is not available in this browser. Use Chrome on Android, with Bluetooth and location services turned on.")+'</p><button class="btn" data-a="scan"'+(S.scan?" disabled":"")+'>'+ic("bt")+(S.scan?"Waiting for your choice":"Scan for a device")+'</button><p class="mut" style="margin:10px 0 0">Only devices you pick appear below. A browser cannot advertise, run Wi-Fi Direct or pair as NOVA LINK.</p></div>';
+ if(S.found.length){h+='<div class="glass" style="padding:4px 14px"><h2 style="padding-top:10px">Devices you selected</h2>';
+  S.found.forEach(function(f){h+='<div class="row"><div class="av">'+ic("bt")+'</div><div><b>'+esc(f.name)+'</b> '+(S.trusted[f.id]?'<span class="tag">trusted</span>':"")+'<div class="mut">'+esc(f.state)+'</div></div><button class="btn ghost" data-a="pair" data-id="'+esc(f.id)+'">Open</button></div>'});h+='</div>'}
+ else h+='<p class="empty">No devices yet. Tap Scan, then choose a device in the browser dialog.</p>';
+ return h}
+function trustedView(){var ks=Object.keys(S.trusted);
+ if(!ks.length)return '<p class="empty">No trusted devices. Select a device on Nearby, open it and choose Remember as trusted.</p>';
+ return ks.map(function(k){var t=S.trusted[k];return '<div class="glass"><div style="display:flex;gap:12px;align-items:center"><div class="av g">'+esc(t.name[0].toUpperCase())+'</div><div style="flex:1;min-width:0"><b>'+esc(t.name)+'</b><div class="mut">Added '+fmtD(t.since)+'<br>Last seen: '+(t.last?fmtD(t.last):"never")+'</div></div></div>'+
+  (t.hist.length?'<div class="mut" style="margin:8px 0">'+t.hist.slice(-3).reverse().map(function(h){return esc(fmtD(h.ts)+" · "+h.ev)}).join("<br>")+'</div>':'<div class="mut" style="margin:8px 0">No connection history.</div>')+
+  '<div style="display:flex;gap:8px"><button class="btn ghost" data-a="reconnect" data-id="'+esc(k)+'" style="flex:1">Reconnect</button><button class="btn bad" data-a="untrust" data-id="'+esc(k)+'" style="flex:1">Remove</button></div></div>'}).join("")+'<p class="mut">Trust here is a local note only. Real trust needs a key exchange between two NOVA LINK apps. Browsers also forget selected devices when the page reloads, so Reconnect needs a new scan after a reload.</p>'}
+function scan(){
+ if(!navigator.bluetooth){toast("Web Bluetooth is not supported in this browser.");return}
+ S.scan=true;render();
+ navigator.bluetooth.requestDevice({acceptAllDevices:true}).then(function(d){
+  if(!S.found.some(function(x){return x.id===d.id})){S.found.push({id:d.id,name:d.name||"Unnamed device",dev:d,state:"Not connected"});
+   d.addEventListener("gattserverdisconnected",function(){var f=S.found.filter(function(x){return x.id===d.id})[0];if(f){f.state="Disconnected";hist(d.id,"Connection lost");render()}})}
+ }).catch(function(e){if(e&&e.name!=="NotFoundError")toast("Bluetooth: "+(e.message||e.name))}).then(function(){S.scan=false;render()})}
+function hist(id,ev){var t=S.trusted[id];if(!t)return;t.hist.push({ts:Date.now(),ev:ev});t.hist=t.hist.slice(-20);persistT()}
+function pairHtml(id){var f=S.found.filter(function(x){return x.id===id})[0];if(!f)return"";var t=S.trusted[id];
+ return '<h2 style="margin:0">'+esc(f.name)+'</h2><p class="mut">Status: <b>'+esc(f.state)+'</b><br>Signal strength: not provided by the browser<br>Identity: browser-assigned ID only, no NOVA LINK key</p><p class="mut">This opens a plain BLE GATT connection. It is not NOVA LINK pairing: no keys are exchanged and no messages can be sent to this device.</p>'+
+  (f.state.indexOf("Connected")===0?'<button class="btn bad" data-a="btdisc" data-id="'+esc(id)+'" style="width:100%">Disconnect</button>':'<button class="btn" data-a="btconn" data-id="'+esc(id)+'" style="width:100%">'+ic("bt")+'Connect (GATT)</button>')+
+  '<div style="height:8px"></div>'+(t?'<button class="btn ghost" data-a="untrust" data-id="'+esc(id)+'" style="width:100%">Remove from trusted devices</button>':'<button class="btn ghost" data-a="trust" data-id="'+esc(id)+'" style="width:100%">'+ic("shield")+'Remember as trusted (local note)</button>')}
+function openSheet(h){$("#box").innerHTML=h;$("#sheet").className="show"}
+function closeSheet(){$("#sheet").className="";$("#box").innerHTML=""}
+function btConn(id){var f=S.found.filter(function(x){return x.id===id})[0];if(!f)return;f.state="Connecting…";openSheet(pairHtml(id));
+ var done=function(ok,s){f.state=s;if(ok&&S.trusted[id]){S.trusted[id].last=Date.now();hist(id,"Connected (BLE GATT)");notify("near","NOVA LINK — Trusted Device Nearby","Your previously paired device is nearby. Connection established successfully.")}
+  else if(!ok)hist(id,"Connection failed");
+  if($("#sheet").className==="show")openSheet(pairHtml(id));render()};
+ try{f.dev.gatt.connect().then(function(){done(true,"Connected (GATT)")}).catch(function(e){done(false,"Failed: "+(e.message||e.name))})}catch(e){done(false,"Failed: "+e.message)}}
+
+/* ---------- notifications ---------- */
+var lastN={};
+function notify(key,title,body){if(!S.cfg.notify)return;var n=Date.now();if(lastN[key]&&n-lastN[key]<60000)return;lastN[key]=n;
+ if(!("Notification" in window)||Notification.permission!=="granted"){toast(title+": "+body);return}
+ try{new Notification(title,{body:body})}catch(e){toast(title+": "+body)}}
+
+/* ---------- location ---------- */
+function locView(){var L=S.loc,h='<div class="glass"><h2>Location sharing</h2><p class="mut" style="margin:0 0 10px">Your coordinates are read from this phone only after you agree, and shown here. Nothing is transmitted because this file has no link to another phone.</p>';
+ h+=L.watch!==null?'<p style="margin:0 0 10px"><b>Live location is on</b> '+(L.until?"until "+fmtT(L.until):"until you stop it")+'</p><button class="btn bad" data-a="locstop">'+ic("stop")+'Stop sharing</button>':'<button class="btn" data-a="locask">'+ic("pin")+'Share my location…</button>';
+ h+='</div><div class="glass"><h2>Current location</h2>';
+ if(L.err)h+='<p style="color:var(--bad);margin:4px 0">'+esc(L.err)+'</p>';
+ if(L.last)h+='<p style="margin:4px 0;font-weight:600;overflow-wrap:anywhere">'+L.last.lat.toFixed(5)+", "+L.last.lon.toFixed(5)+'</p><p class="mut" style="margin:0 0 10px">Accuracy about '+Math.round(L.last.acc)+' m<br>Last updated '+fmtT(L.last.ts)+'</p><button class="btn ghost" data-a="loccopy">'+ic("copy")+'Copy coordinates</button>';
+ else if(!L.err)h+='<p class="mut" style="margin:0">No location read yet.</p>';
+ return h+'</div><div class="glass"><h2>Map preview</h2><p class="mut" style="margin:0">Not available. This file has no offline map tiles. GPS coordinates work without internet, but maps need map data downloaded in advance.</p></div>'}
+function locStop(){var L=S.loc;if(L.watch!==null&&L.watch!=="once")navigator.geolocation.clearWatch(L.watch);clearInterval(L.timer);L.watch=null;L.until=0;render()}
+function locStart(m){
+ if(!navigator.geolocation){S.loc.err="This browser has no location support.";render();return}
+ var L=S.loc;closeSheet();L.err="";
+ var ok=function(p){L.last={lat:p.coords.latitude,lon:p.coords.longitude,acc:p.coords.accuracy,ts:Date.now()};L.err="";if(S.tab==="loc"&&!S.chat&&!S.sub)render()};
+ var bad=function(e){L.err=({1:"Location permission was denied. Allow it in the browser site settings.",2:"Location is unavailable. Turn on GPS and try again.",3:"Timed out waiting for a GPS fix."})[e.code]||"Location error.";if(m!=="once"){locStop()}else render()};
+ if(m==="once"){navigator.geolocation.getCurrentPosition(ok,bad,{enableHighAccuracy:true,timeout:20000});return}
+ L.watch=navigator.geolocation.watchPosition(ok,bad,{enableHighAccuracy:true,timeout:30000});
+ L.until=+m>0?Date.now()+m*60000:0;clearInterval(L.timer);
+ L.timer=setInterval(function(){if(L.until&&Date.now()>=L.until){locStop();toast("Location sharing ended.")}},1000);render()}
+
+/* ---------- settings ---------- */
+function settingsView(){
+ var T=function(k,l,d){return '<label class="row"><div><b>'+l+'</b><div class="mut">'+d+'</div></div><input type="checkbox" data-cfg="'+k+'"'+(S.cfg[k]?" checked":"")+'></label>'};
+ var th=function(v,l){return'<button data-a="theme" data-v="'+v+'" class="'+(S.cfg.theme===v?"on":"")+'">'+l+'</button>'};
+ return '<div class="glass"><div style="display:flex;gap:12px;align-items:center"><div class="av" id="av" style="width:54px;height:54px;font-size:22px">'+esc((S.cfg.name||"?")[0].toUpperCase())+'</div><div style="flex:1"><div class="mut">Profile name</div><input class="txt" id="pname" maxlength="30" value="'+esc(S.cfg.name)+'" aria-label="Profile name"></div></div></div>'+
+ '<div class="glass"><h2>Appearance</h2><div class="seg" style="margin:8px 0 4px">'+th("dark","Dark")+th("light","Light")+th("system","System")+'</div>'+T("compact","Compact messages","Tighter spacing in chats")+T("ts","Show timestamps","Time under each message")+T("calm","Reduce motion","Stops animations")+'</div>'+
+ '<div class="glass"><h2>Notifications</h2>'+T("notify","Nearby-device notifications","Shown only when a real connection to a trusted device succeeds. At most one per minute.")+'<button class="btn ghost" data-a="testnote" style="margin-top:8px">Send a test notification</button></div>'+
+ '<div class="glass"><h2>Background operation and battery</h2><p class="mut" style="margin:0">A web page stops when it is closed or the screen locks, so it cannot watch for a trusted phone in the background. The native app would use a foreground service, and Android or the phone maker may still limit scanning. Battery saver and Doze can delay reconnection. Wi-Fi Direct is available only in the native app.</p></div>'+
+ '<div class="glass"><h2>Privacy</h2><p class="mut" style="margin:0 0 10px">Messages, trusted devices and settings stay in this browser. Location is never saved.</p><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn ghost" data-a="goto" data-t="settings" data-s="trusted">'+ic("shield")+'Trusted devices</button><button class="btn bad" data-a="clear">'+ic("trash")+'Delete all local data</button></div></div>'+
+ '<div class="glass"><h2>About NOVA LINK</h2><p class="mut" style="margin:0">Interactive prototype of the NOVA LINK interface, one offline file. It has no end-to-end encryption, no phone-to-phone link and no Wi-Fi Direct. Those need the native Android app and testing on real phones. No range figure is claimed.</p></div>'}
+
+/* ---------- onboarding ---------- */
+var OB=[["Message without internet","NOVA LINK is designed for two Android phones to talk directly over Bluetooth LE and Wi-Fi Direct. No SIM, router, mobile data or cloud server."],["What this file is","This is an interactive prototype. Browsers cannot use Wi-Fi Direct or advertise over Bluetooth, so real phone-to-phone messaging needs the native app."],["Privacy and permissions","Bluetooth and location are requested only when you use them, and only after you agree. Nothing leaves this device."]];
+function obHtml(){var s=OB[S.ob],last=S.ob===OB.length-1;return '<h2 style="margin:0 0 6px">'+s[0]+'</h2><p class="mut">'+s[1]+'</p><button class="btn" data-a="ob" style="width:100%">'+(last?"Get started":"Next")+'</button>'}
+
+/* ---------- events ---------- */
+document.addEventListener("click",function(e){var b=e.target.closest("[data-a]");if(!b)return;var a=b.dataset.a,d=b.dataset;
+ if(a==="closesheet"){if(e.target.id==="sheet"||b.tagName==="BUTTON")closeSheet();return}
+ if(a==="sel"&&e.target.closest(".acts"))return;
+ switch(a){
+ case"tab":S.tab=d.t;S.sub=null;S.chat=null;render();break;
+ case"goto":S.tab=d.t;S.sub=d.s||null;S.chat=null;render();break;
+ case"chat":S.chat=d.id;S.sel=null;S.reply=null;render();break;
+ case"back":if(S.chat){S.chat=null;S.sel=null;S.reply=null}else S.sub=null;render();break;
+ case"send":sendText();break;
+ case"emojis":var em=$("#emojis");em.hidden=!em.hidden;break;
+ case"emoji":var t=$("#txt");t.value+=d.e;t.focus();break;
+ case"sel":S.sel=S.sel===+d.id?null:+d.id;drawMsgs(true);break;
+ case"reply":S.reply=+d.id;S.sel=null;drawMsgs(true);drawReply();$("#txt").focus();break;
+ case"cancelreply":S.reply=null;drawReply();break;
+ case"copy":var m=(S.msgs[S.chat]||[]).filter(function(x){return x.id===+d.id})[0];if(m){try{navigator.clipboard.writeText(m.text).then(function(){toast("Copied")},function(){toast("Copy is blocked by this browser")})}catch(er){toast("Copy is blocked by this browser")}}S.sel=null;drawMsgs(true);break;
+ case"del":S.msgs[S.chat]=(S.msgs[S.chat]||[]).filter(function(x){return x.id!==+d.id});S.sel=null;persist();drawMsgs(true);drawReply();break;
+ case"clearchat":if(confirm("Delete every message in this conversation?")){S.msgs[S.chat]=[];S.reply=null;persist();drawMsgs();drawReply()}break;
+ case"status":S.status=d.v;store.set("nl.status",S.status);render();break;
+ case"scan":scan();break;
+ case"pair":openSheet(pairHtml(d.id));break;
+ case"trust":var f=S.found.filter(function(x){return x.id===d.id})[0];if(f){S.trusted[d.id]={name:f.name,since:Date.now(),last:null,hist:[]};persistT();openSheet(pairHtml(d.id));render()}break;
+ case"untrust":delete S.trusted[d.id];persistT();if($("#sheet").className==="show")openSheet(pairHtml(d.id));render();break;
+ case"btconn":btConn(d.id);break;
+ case"btdisc":var g=S.found.filter(function(x){return x.id===d.id})[0];if(g){try{g.dev.gatt.disconnect()}catch(er){}g.state="Disconnected";hist(d.id,"Disconnected by you");openSheet(pairHtml(d.id));render()}break;
+ case"reconnect":if(S.found.some(function(x){return x.id===d.id}))btConn(d.id);else{toast("Scan again and select this device first.");S.tab="nearby";S.sub=null;render()}break;
+ case"locask":openSheet('<h2 style="margin:0 0 6px">Share your location?</h2><p class="mut">Your phone will read its GPS position. It is shown only on this screen. Choose how long.</p><div style="display:grid;gap:8px"><button class="btn" data-a="locgo" data-m="once">Once</button><button class="btn ghost" data-a="locgo" data-m="15">15 minutes</button><button class="btn ghost" data-a="locgo" data-m="60">1 hour</button><button class="btn ghost" data-a="locgo" data-m="0">Until I stop it</button><button class="btn ghost" data-a="closesheet">Cancel</button></div>');break;
+ case"locgo":locStart(d.m);break;
+ case"locstop":locStop();break;
+ case"loccopy":if(S.loc.last){try{navigator.clipboard.writeText(S.loc.last.lat.toFixed(5)+", "+S.loc.last.lon.toFixed(5)).then(function(){toast("Copied")},function(){toast("Copy is blocked by this browser")})}catch(er){toast("Copy is blocked by this browser")}}break;
+ case"testnote":if(!("Notification" in window)){toast("This browser does not support notifications.");break}
+  Notification.requestPermission().then(function(p){if(p!=="granted"){toast("Notification permission was not granted.");return}try{new Notification("NOVA LINK — Test notification",{body:"This is a test. It does not mean a device is connected."})}catch(er){toast("This browser blocks page notifications.")}});break;
+ case"ob":if(S.ob<OB.length-1){S.ob++;openSheet(obHtml())}else{S.cfg.onboarded=true;save();closeSheet()}break;
+ case"theme":S.cfg.theme=d.v;save();applyCfg();render();break;
+ case"clear":if(confirm("Delete all messages, settings and trusted devices stored in this browser?")){["nl.cfg","nl.msgs","nl.trusted","nl.status"].forEach(store.del);location.reload()}break}
+});
+document.addEventListener("change",function(e){var t=e.target;
+ if(t.dataset&&t.dataset.cfg){S.cfg[t.dataset.cfg]=t.checked;save();applyCfg();return}
+ if(t.id==="pname"){S.cfg.name=t.value.trim()||"You";save();var av=$("#av");if(av)av.textContent=S.cfg.name[0].toUpperCase()}});
+document.addEventListener("input",function(e){if(e.target.id==="q")$("#sr").innerHTML=runSearch(e.target.value)});
+document.addEventListener("keydown",function(e){if(e.key==="Enter"&&e.target.id==="txt"){e.preventDefault();sendText()}if(e.key==="Escape")closeSheet()});
+
+applyCfg();render();
+setTimeout(function(){$("#splash").className="out";if(!S.cfg.onboarded){S.ob=0;openSheet(obHtml())}},1700);
+$("#splash").addEventListener("click",function(){this.className="out"});
+</script>
+</body>
+</html>
