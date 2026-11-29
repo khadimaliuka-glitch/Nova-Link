@@ -1,3 +1,4 @@
+name: Android build
 
 on:
   workflow_dispatch:
@@ -9,19 +10,16 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
-
+    timeout-minutes: 40
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Set up Java
-        
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -31,23 +29,17 @@ jobs:
       - name: Extract Android project
         run: |
           mkdir unpacked
-          unzip NovaLink.zip -d unpacked
+          unzip -q NovaLink.zip -d unpacked
 
-      - name: Build APK
+      - name: Build debug APK
         run: |
           PROJECT_DIR=$(find "$GITHUB_WORKSPACE/unpacked" -name settings.gradle.kts -printf '%h\n' | head -n 1)
-          if [ -z "$PROJECT_DIR" ]; then
-            echo "Android project not found"
-            exit 1
-          fi
           cd "$PROJECT_DIR"
-          gradle assembleDebug
+          gradle assembleDebug --stacktrace
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: novalink-debug-apk
-          path: '**/build/outputs/apk/debug/*.apk'
+          path: unpacked/**/build/outputs/apk/debug/*.apk
           if-no-files-found: error
-             - name: Set up Java
-        uses: actions/setup-java@       
