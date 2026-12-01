@@ -1,346 +1,142 @@
-name: Android build
+name: NOVA LINK Android build
 
 on:
   push:
-    branches: [main]
+    paths:
+      - 'NovaLink-v4.zip'
+      - '.github/workflows/android.yml'
   workflow_dispatch:
 
 permissions:
   contents: read
-  actions: write
-
-concurrency:
-  group: android-build-${{ github.ref }}
-  cancel-in-progress: false
 
 jobs:
   build:
-    name: Assemble debug APK
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v5
-        with:
-          fetch-depth: 100
 
-      - name: Locate the latest NovaLink zip and the Android project
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: '8.9'
+
+      - name: Check Android SDK 34
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ ! -d "$SDK_ROOT" ]; then
+            echo "Android SDK folder not found: $SDK_ROOT"
+            exit 1
+          fi
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
+
+          if [ ! -d "$SDK_ROOT/platforms/android-34" ] || [ ! -d "$SDK_ROOT/build-tools/34.0.0" ]; then
+            SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+            if [ ! -x "$SDKMANAGER" ]; then
+              SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager -print -quit 2>/dev/null || true)"
+            fi
+            if [ -z "$SDKMANAGER" ] || [ ! -x "$SDKMANAGER" ]; then
+              echo "Android sdkmanager was not found."
+              exit 1
+            fi
+            set +o pipefail
+            yes | "$SDKMANAGER" --licenses >/dev/null
+            set -o pipefail
+            "$SDKMANAGER" "platforms;android-34" "build-tools;34.0.0" "platform-tools"
+          fi
+
+      - name: Extract ZIP and locate Android project
         id: project
         shell: bash
         run: |
           set -euo pipefail
-          shopt -s nullglob
-
-          candidates=(NovaLink*.zip)
-          if [ "${#candidates[@]}" -eq 0 ]; then
-            echo "::error::No NovaLink*.zip file was found in the repository root."
-            ls -la
+          ZIP_FILE="$GITHUB_WORKSPACE/NovaLink-v4.zip"
+          if [ ! -f "$ZIP_FILE" ]; then
+            echo "NovaLink-v4.zip was not found."
             exit 1
           fi
 
-          ZIP="$(
-            for z in "${candidates[@]}"; do
-              ts="$(git log -1 --format=%ct -- "$z" 2>/dev/null || true)"
-              [ -n "${ts}" ] || ts=0
-              printf '%010d\t%s\n' "$ts" "$z"
-            done | sort -t $'\t' -k1,1n -k2,2V | tail -n 1 | cut -f2-
-          )"
+          EXTRACT_DIR="$RUNNER_TEMP/novalink-v4-source"
+          mkdir -p "$EXTRACT_DIR"
+          unzip -q "$ZIP_FILE" -d "$EXTRACT_DIR"
 
-          if [ -z "$ZIP" ] || [ ! -f "$ZIP" ]; then
-            echo "::error::Could not choose a NovaLink*.zip from the repository root."
-            printf '  %s\n' "${candidates[@]}"
+          SETTINGS_FILE="$(find "$EXTRACT_DIR" -type f -name settings.gradle.kts -print -quit)"
+          if [ -z "$SETTINGS_FILE" ]; then
+            echo "settings.gradle.kts was not found inside ZIP."
             exit 1
           fi
 
-          echo "Selected zip: $ZIP"
-          if head -c 200 "$ZIP" | grep -q "git-lfs.github.com"; then
-            echo "::error::$ZIP is a Git LFS pointer, not the archive. Commit the real zip file."
-            exit 1
-          fi
-          unzip -t "$ZIP" >/dev/null
-
-          DEST="$RUNNER_TEMP/novalink-src"
-          rm -rf "$DEST"
-          mkdir -p "$DEST"
-          unzip -q "$ZIP" -d "$DEST"
-          rm -rf "$DEST/__MACOSX"
-
-          mapfile -t CANDIDATES < <(
-            find "$DEST" -type f \( -name settings.gradle.kts -o -name settings.gradle \) -printf '%d %h\n' \
-              | sort -n \
-              | cut -d' ' -f2- \
-              | awk '!seen[$0]++'
-          )
-          if [ "${#CANDIDATES[@]}" -eq 0 ]; then
-            echo "::error::No settings.gradle.kts or settings.gradle inside $ZIP."
-            find "$DEST" -maxdepth 3 -print | head -n 80
+          PROJECT_DIR="$(dirname "$SETTINGS_FILE")"
+          if [ ! -f "$PROJECT_DIR/build.gradle.kts" ] || [ ! -f "$PROJECT_DIR/app/build.gradle.kts" ] || [ ! -f "$PROJECT_DIR/app/src/main/AndroidManifest.xml" ]; then
+            echo "Android project files are incomplete."
             exit 1
           fi
 
-          PROJECT=""
-          APP_GRADLE=""
-          for dir in "${CANDIDATES[@]}"; do
-            gradle_file=""
-            if [ -f "$dir/app/build.gradle.kts" ]; then
-              gradle_file="$dir/app/build.gradle.kts"
-            elif [ -f "$dir/app/build.gradle" ]; then
-              gradle_file="$dir/app/build.gradle"
-            else
-              while IFS= read -r gf; do
-                if grep -q 'com.android.application' "$gf"; then
-                  gradle_file="$gf"
-                  break
-                fi
-              done < <(find "$dir" -path '*/build/*' -prune -o -type f \( -name build.gradle.kts -o -name build.gradle \) -print)
-            fi
-            [ -n "$gradle_file" ] || continue
-            if find "$dir" -path '*/build/*' -prune -o -type f -name AndroidManifest.xml -print -quit | grep -q .; then
-              PROJECT="$dir"
-              APP_GRADLE="$gradle_file"
-              break
-            fi
-          done
-
-          if [ -z "$PROJECT" ]; then
-            echo "::error::A Gradle settings file was found, but no Android application module with AndroidManifest.xml was found."
-            printf '  %s\n' "${CANDIDATES[@]}"
-            exit 1
-          fi
-
-          MANIFEST="$(find "$PROJECT" -path '*/build/*' -prune -o -type f -name AndroidManifest.xml -print -quit)"
-          echo "Project:  $PROJECT"
-          echo "Module:   $APP_GRADLE"
-          echo "Manifest: $MANIFEST"
-          test -f "$PROJECT/settings.gradle.kts" || test -f "$PROJECT/settings.gradle"
-          test -f "$APP_GRADLE"
-          test -f "$MANIFEST"
-
-          module_dir="${APP_GRADLE%/*}"
-          case "$module_dir" in
-            "$PROJECT")
-              TASK="assembleDebug"
-              ;;
-            "$PROJECT"/*)
-              rel="${module_dir#"$PROJECT"/}"
-              TASK=":${rel//\//:}:assembleDebug"
-              ;;
-            *)
-              echo "::error::Module directory is outside the project: $module_dir"
-              exit 1
-              ;;
-          esac
-          echo "Task: $TASK"
-
-          SDK="$(grep -R -h -E 'compileSdk(Version)?[[:space:]]*[=(]?[[:space:]]*[0-9]+' \
-            --include='*.gradle' --include='*.gradle.kts' "$PROJECT" \
-            | grep -oE '[0-9]+' | head -n 1 || true)"
-          if [ -z "${SDK:-}" ]; then
-            echo "compileSdk was not found. Gradle will still resolve the SDK during the build."
-            SDK=35
-          fi
-
-          {
-            echo "zip=$ZIP"
-            echo "dir=$PROJECT"
-            echo "task=$TASK"
-            echo "sdk=$SDK"
-          } >> "$GITHUB_OUTPUT"
-
-      - name: Set up JDK 17
-        uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: "17"
-
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v4
-        with:
-          packages: platform-tools
-          accept-android-sdk-licenses: true
-
-      - name: Install the SDK platform used by the project
-        shell: bash
-        env:
-          COMPILE_SDK: ${{ steps.project.outputs.sdk }}
-        run: |
-          set -euo pipefail
-          command -v sdkmanager
-          sdkmanager --version
-
-          SM="\( (readlink -f " \)(command -v sdkmanager)")"
-          dir="$(dirname "$SM")"
-          SDK_ROOT=""
-          while [ "$dir" != "/" ]; do
-            if [ -d "$dir/cmdline-tools" ] || [ -d "$dir/platform-tools" ] || [ -d "$dir/platforms" ]; then
-              SDK_ROOT="$dir"
-              break
-            fi
-            dir="$(dirname "$dir")"
-          done
-          if [ -z "$SDK_ROOT" ] || [ ! -d "$SDK_ROOT" ]; then
-            echo "::error::Could not find the Android SDK directory. sdkmanager is at $SM"
-            exit 1
-          fi
-          echo "Android SDK: $SDK_ROOT"
-          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
-          export ANDROID_HOME="$SDK_ROOT"
-          export ANDROID_SDK_ROOT="$SDK_ROOT"
-
-          set +e
-          set +o pipefail
-          set +u
-          timeout 180 yes | sdkmanager --sdk_root="$SDK_ROOT" --licenses
-          statuses=("${PIPESTATUS[@]}")
-          set -u
-          set -o pipefail
-          set -e
-          license_status=1
-          if [ "${#statuses[@]}" -ge 2 ]; then
-            license_status="${statuses[1]}"
-          fi
-          if [ "$license_status" -ne 0 ]; then
-            echo "::error::sdkmanager --licenses failed with exit ${license_status}."
-            exit "$license_status"
-          fi
-          sdkmanager --sdk_root="\( SDK_ROOT" --install "platforms;android- \){COMPILE_SDK}" "platform-tools"
-          BT="$(sdkmanager --sdk_root="$SDK_ROOT" --list 2>/dev/null | awk -v api="$COMPILE_SDK" '$1 \~ "^build-tools;" api "\\." { print $1 }' | sort -V | tail -n 1 || true)"
-          if [ -n "$BT" ]; then
-            sdkmanager --sdk_root="$SDK_ROOT" --install "$BT"
-          fi
-          test -d "$SDK_ROOT/platform-tools"
+          echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
 
       - name: Build debug APK
         id: build
         shell: bash
-        env:
-          PROJECT_DIR: ${{ steps.project.outputs.dir }}
-          GRADLE_TASK: ${{ steps.project.outputs.task }}
+        working-directory: ${{ steps.project.outputs.project_dir }}
         run: |
           set -euo pipefail
-          cd "$PROJECT_DIR"
+          gradle :app:assembleDebug --no-daemon --stacktrace 2>&1 | tee "$RUNNER_TEMP/novalink-build.log"
 
-          SDK_ROOT="\( {ANDROID_SDK_ROOT:- \){ANDROID_HOME:-}}"
-          if [ -z "$SDK_ROOT" ] || [ ! -d "$SDK_ROOT" ]; then
-            echo "::error::Android SDK directory does not exist: '${SDK_ROOT:-unset}'"
+          APK_PATH="$(find app/build/outputs/apk/debug -maxdepth 1 -type f -name '*.apk' -print -quit)"
+          if [ -z "$APK_PATH" ]; then
+            echo "No debug APK was found."
             exit 1
           fi
-          export ANDROID_SDK_ROOT="$SDK_ROOT"
-          export ANDROID_HOME="$SDK_ROOT"
-          props="$(mktemp)"
-          if [ -f local.properties ]; then
-            grep -v '^sdk.dir=' local.properties > "$props" || true
-          else
-            : > "$props"
-          fi
-          printf 'sdk.dir=%s\n' "$SDK_ROOT" >> "$props"
-          mv "$props" local.properties
-          echo "local.properties SDK path: $SDK_ROOT"
-          test -d "$SDK_ROOT/platform-tools"
-          export GRADLE_OPTS="-Dorg.gradle.jvmargs=-Xmx2g -Dfile.encoding=UTF-8"
 
-          if [ -f gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then
-            sed -i 's/\r$//' gradlew
-            chmod +x gradlew
-            GRADLE=(./gradlew)
-            echo "Using the project Gradle wrapper."
-          elif [ -f gradle/wrapper/gradle-wrapper.properties ]; then
-            URL="$(grep -E '^distributionUrl=' gradle/wrapper/gradle-wrapper.properties | head -n 1 | cut -d= -f2- | sed 's/\\//g')"
-            echo "Wrapper jar is missing. Downloading ${URL}"
-            curl -fsSL "$URL" -o "$RUNNER_TEMP/gradle.zip"
-            rm -rf "$RUNNER_TEMP/gradle-dist"
-            unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP/gradle-dist"
-            BIN="$(find "$RUNNER_TEMP/gradle-dist" -type f -path '*/bin/gradle' | head -n 1)"
-            test -n "$BIN"
-            chmod +x "$BIN"
-            GRADLE=("$BIN")
-          else
-            AGP="$(grep -R -h -o -E 'com\.android\.tools\.build:gradle:[0-9.]+|com\.android\.application[^0-9]*[0-9]+\.[0-9]+(\.[0-9]+)?' \
-              --include='*.gradle' --include='*.gradle.kts' --include='*.toml' . \
-              | grep -o -E '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -n 1 || true)"
-            case "${AGP:-}" in
-              9.*) GRADLE_VERSION=9.1.0 ;;
-              8.13.*|8.12.*|8.11.*) GRADLE_VERSION=8.13 ;;
-              8.10.*|8.9.*) GRADLE_VERSION=8.11.1 ;;
-              8.8.*) GRADLE_VERSION=8.10.2 ;;
-              8.7.*) GRADLE_VERSION=8.9 ;;
-              8.6.*|8.5.*) GRADLE_VERSION=8.7 ;;
-              8.4.*) GRADLE_VERSION=8.6 ;;
-              8.3.*) GRADLE_VERSION=8.4 ;;
-              8.2.*) GRADLE_VERSION=8.2 ;;
-              8.1.*|8.0.*) GRADLE_VERSION=8.0 ;;
-              *) GRADLE_VERSION=8.11.1 ;;
-            esac
-            echo "No Gradle wrapper. AGP ${AGP:-unknown}. Downloading Gradle ${GRADLE_VERSION}."
-            URL="https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip"
-            curl -fsSL "$URL" -o "$RUNNER_TEMP/gradle.zip"
-            rm -rf "$RUNNER_TEMP/gradle-dist"
-            unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP/gradle-dist"
-            BIN="$(find "$RUNNER_TEMP/gradle-dist" -type f -path '*/bin/gradle' | head -n 1)"
-            test -n "$BIN"
-            chmod +x "$BIN"
-            GRADLE=("$BIN")
-          fi
+          echo "apk_path=$PWD/$APK_PATH" >> "$GITHUB_OUTPUT"
 
-          LOG="$RUNNER_TEMP/gradle.log"
-          : > "$LOG"
-          echo "log=$LOG" >> "$GITHUB_OUTPUT"
-
-          set +e
-          set +o pipefail
-          set +u
-          "${GRADLE[@]}" "$GRADLE_TASK" --stacktrace --no-daemon --console=plain 2>&1 | tee "$LOG"
-          statuses=("${PIPESTATUS[@]}")
-          set -u
+      - name: Run unit tests (does not block APK upload)
+        id: tests
+        if: steps.build.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        working-directory: ${{ steps.project.outputs.project_dir }}
+        run: |
           set -o pipefail
-          set -e
-          gradle_status="${statuses[0]}"
-          tee_status=0
-          if [ "${#statuses[@]}" -ge 2 ]; then
-            tee_status="${statuses[1]}"
-          fi
+          gradle :app:testDebugUnitTest --no-daemon --stacktrace 2>&1 | tee "$RUNNER_TEMP/novalink-tests.log"
 
-          if [ "$tee_status" -ne 0 ]; then
-            echo "::error::Could not write the Gradle log."
-            exit "$tee_status"
-          fi
-
-          if [ "$gradle_status" -ne 0 ]; then
-            echo "========== FAILURE SUMMARY =========="
-            if grep -q '^\* What went wrong:' "$LOG"; then
-              awk '/^\* What went wrong:/{show=1} /^\* Try:/{if (show) exit} show{print}' "$LOG"
-            fi
-            echo "----- compiler and task errors -----"
-            grep -n -E '^\* What went wrong:|Execution failed for task|^> Task .+ FAILED|^e: |^error:|^Caused by:|Unresolved reference|^FAILURE:' "$LOG" \
-              | tail -n 100
-            echo "======================================"
-            echo "The complete Gradle output is in the gradle-failure-log artifact and above this summary."
-            exit "$gradle_status"
-          fi
-
-          APK="$(find "$PROJECT_DIR" -type f -path '*/outputs/apk/debug/*.apk' | head -n 1)"
-          if [ -z "$APK" ]; then
-            echo "::error::$GRADLE_TASK finished but no debug APK was produced."
-            exit 1
-          fi
-          cp "$APK" "$RUNNER_TEMP/NovaLink-debug.apk"
-          echo "apk=$RUNNER_TEMP/NovaLink-debug.apk" >> "$GITHUB_OUTPUT"
-          ls -lh "$RUNNER_TEMP/NovaLink-debug.apk"
+      - name: Write build summary
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "## NOVA LINK Android build"
+            echo "- APK build: ${{ steps.build.outcome }}"
+            echo "- Unit tests: ${{ steps.tests.outcome }}"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload debug APK
-        if: success()
-        uses: actions/upload-artifact@v6
+        if: steps.build.outcome == 'success'
+        uses: actions/upload-artifact@v4
         with:
-          name: NovaLink-debug
-          path: ${{ runner.temp }}/NovaLink-debug.apk
+          name: novalink-debug-apk
+          path: ${{ steps.build.outputs.apk_path }}
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 7
 
-      - name: Upload Gradle log
-        if: failure()
-        uses: actions/upload-artifact@v6
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@v4
         with:
-          name: gradle-failure-log
-          path: ${{ runner.temp }}/gradle.log
-          if-no-files-found: warn
-          retention-days: 14
+          name: novalink-build-logs
+          path: ${{ runner.temp }}/novalink-*.log
+          if-no-files-found: ignore
+          retention-days: 7
