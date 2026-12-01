@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
   push:
     paths:
-      - 'NovaLink*.zip'
+      - NovaLink-v4.zip
       - '.github/workflows/android.yml'
 
 permissions:
