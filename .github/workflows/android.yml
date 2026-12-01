@@ -4,24 +4,21 @@ on:
   workflow_dispatch:
   push:
     paths:
-      - NovaLink-v4.zip
+      - 'NovaLink*.zip'
       - '.github/workflows/android.yml'
-
-permissions:
-  contents: write
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 40
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
       - name: Set up Java
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
@@ -31,7 +28,7 @@ jobs:
         with:
           gradle-version: '8.13'
 
-      - name: Find newest ZIP and extract
+      - name: Extract Android project
         run: |
           ZIP=""
           BEST=0
@@ -42,14 +39,13 @@ jobs:
             if [ "$T" -ge "$BEST" ]; then BEST=$T; ZIP="$f"; fi
           done
           if [ -z "$ZIP" ]; then
-            echo "::error::No NovaLink*.zip found in the repository root."
+            echo "::error::No NovaLink*.zip found in repository root."
             exit 1
           fi
           echo "Using $ZIP"
-          echo "ZIP_NAME=$ZIP" >> "$GITHUB_ENV"
           rm -rf unpacked
           mkdir unpacked
-          unzip -q "$ZIP" -d unpacked -x '__MACOSX/*'
+          unzip -q "$ZIP" -d unpacked
 
       - name: Fix missing import
         run: |
@@ -61,34 +57,9 @@ jobs:
 
       - name: Build debug APK
         run: |
-          PROJECT_DIR=$(find "$GITHUB_WORKSPACE/unpacked" -name settings.gradle.kts -printf '%d %h\n' | sort -n | head -n 1 | cut -d' ' -f2-)
-          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          PROJECT_DIR=$(find "$GITHUB_WORKSPACE/unpacked" -name settings.gradle.kts -printf '%h\n' | head -n 1)
           cd "$PROJECT_DIR"
-          set -o pipefail
-          gradle assembleDebug --stacktrace --console=plain 2>&1 | tee "$RUNNER_TEMP/build.log"
-
-      - name: Show build errors
-        if: failure()
-        run: |
-          LOG="$RUNNER_TEMP/build.log"
-          [ -f "$LOG" ] || exit 0
-          grep -E "^e: |What went wrong" -A2 "$LOG" | sed 's#file://##; s#/home/runner/work/[^/]*/[^/]*/unpacked/##' | head -30 | while IFS= read -r line; do
-            echo "::error::${line}"
-          done
-          {
-            echo "## Build errors"
-            echo '```'
-            grep -E "^e: |What went wrong" -A3 "$LOG" | sed 's#file://##; s#/home/runner/work/[^/]*/[^/]*/unpacked/##' | fold -s -w 40 | head -200
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Upload build log
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: build-log
-          path: ${{ runner.temp }}/build.log
-          if-no-files-found: ignore
+          gradle assembleDebug --stacktrace
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
@@ -96,34 +67,3 @@ jobs:
           name: novalink-debug-apk
           path: unpacked/**/build/outputs/apk/debug/*.apk
           if-no-files-found: error
-
-      - name: Update repository project files from ZIP
-        if: success()
-        run: |
-          SRC=$(find "$GITHUB_WORKSPACE/unpacked" -name settings.gradle.kts -printf '%d %h\n' | sort -n | head -n 1 | cut -d' ' -f2-)
-          EXISTING=$(find . -name settings.gradle.kts -not -path './unpacked/*' -not -path './.git/*' -printf '%d %h\n' | sort -n | head -n 1 | cut -d' ' -f2-)
-          DEST="${EXISTING:-.}"
-          echo "Syncing $SRC -> $DEST"
-          rsync -a \
-            --exclude='.git/' \
-            --exclude='.github/' \
-            --exclude='build/' \
-            --exclude='.gradle/' \
-            --exclude='local.properties' \
-            --exclude='*.zip' \
-            "$SRC"/ "$DEST"/
-          rm -rf unpacked
-
-      - name: Commit and push
-        if: success()
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A
-          if git diff --cached --quiet; then
-            echo "Nothing to commit."
-            exit 0
-          fi
-          git commit -m "Update project files from $ZIP_NAME [skip ci]"
-          git pull --rebase origin "${GITHUB_REF_NAME}"
-          git push origin "HEAD:${GITHUB_REF_NAME}"
