@@ -166,10 +166,31 @@ jobs:
           set -euo pipefail
           command -v sdkmanager
           sdkmanager --version
+
+          SM="\( (readlink -f " \)(command -v sdkmanager)")"
+          dir="$(dirname "$SM")"
+          SDK_ROOT=""
+          while [ "$dir" != "/" ]; do
+            if [ -d "$dir/cmdline-tools" ] || [ -d "$dir/platform-tools" ] || [ -d "$dir/platforms" ]; then
+              SDK_ROOT="$dir"
+              break
+            fi
+            dir="$(dirname "$dir")"
+          done
+          if [ -z "$SDK_ROOT" ] || [ ! -d "$SDK_ROOT" ]; then
+            echo "::error::Could not find the Android SDK directory. sdkmanager is at $SM"
+            exit 1
+          fi
+          echo "Android SDK: $SDK_ROOT"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          export ANDROID_HOME="$SDK_ROOT"
+          export ANDROID_SDK_ROOT="$SDK_ROOT"
+
           set +e
           set +o pipefail
           set +u
-          timeout 180 yes | sdkmanager --licenses
+          timeout 180 yes | sdkmanager --sdk_root="$SDK_ROOT" --licenses
           statuses=("${PIPESTATUS[@]}")
           set -u
           set -o pipefail
@@ -182,11 +203,12 @@ jobs:
             echo "::error::sdkmanager --licenses failed with exit ${license_status}."
             exit "$license_status"
           fi
-          sdkmanager --install "platforms;android-${COMPILE_SDK}" "platform-tools"
-          BT="$(sdkmanager --list 2>/dev/null | awk -v api="$COMPILE_SDK" '$1 \~ "^build-tools;" api "\\." { print $1 }' | sort -V | tail -n 1 || true)"
+          sdkmanager --sdk_root="\( SDK_ROOT" --install "platforms;android- \){COMPILE_SDK}" "platform-tools"
+          BT="$(sdkmanager --sdk_root="$SDK_ROOT" --list 2>/dev/null | awk -v api="$COMPILE_SDK" '$1 \~ "^build-tools;" api "\\." { print $1 }' | sort -V | tail -n 1 || true)"
           if [ -n "$BT" ]; then
-            sdkmanager --install "$BT"
+            sdkmanager --sdk_root="$SDK_ROOT" --install "$BT"
           fi
+          test -d "$SDK_ROOT/platform-tools"
 
       - name: Build debug APK
         id: build
@@ -199,13 +221,22 @@ jobs:
           cd "$PROJECT_DIR"
 
           SDK_ROOT="\( {ANDROID_SDK_ROOT:- \){ANDROID_HOME:-}}"
-          if [ -z "$SDK_ROOT" ]; then
-            echo "::error::ANDROID_SDK_ROOT is not set after Android SDK setup."
+          if [ -z "$SDK_ROOT" ] || [ ! -d "$SDK_ROOT" ]; then
+            echo "::error::Android SDK directory does not exist: '${SDK_ROOT:-unset}'"
             exit 1
           fi
           export ANDROID_SDK_ROOT="$SDK_ROOT"
           export ANDROID_HOME="$SDK_ROOT"
-          echo "sdk.dir=${SDK_ROOT}" > local.properties
+          props="$(mktemp)"
+          if [ -f local.properties ]; then
+            grep -v '^sdk.dir=' local.properties > "$props" || true
+          else
+            : > "$props"
+          fi
+          printf 'sdk.dir=%s\n' "$SDK_ROOT" >> "$props"
+          mv "$props" local.properties
+          echo "local.properties SDK path: $SDK_ROOT"
+          test -d "$SDK_ROOT/platform-tools"
           export GRADLE_OPTS="-Dorg.gradle.jvmargs=-Xmx2g -Dfile.encoding=UTF-8"
 
           if [ -f gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then
