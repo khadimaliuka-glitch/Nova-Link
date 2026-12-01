@@ -6,7 +6,8 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+  actions: write
 
 concurrency:
   group: android-build-${{ github.ref }}
@@ -16,29 +17,46 @@ jobs:
   build:
     name: Assemble debug APK
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 45
     steps:
       - name: Checkout
         uses: actions/checkout@v5
+        with:
+          fetch-depth: 100
 
-      - name: Locate and extract NovaLink-v4.zip
+      - name: Locate the latest NovaLink zip and the Android project
         id: project
         shell: bash
         run: |
           set -euo pipefail
+          shopt -s nullglob
 
-          ZIP="NovaLink-v4.zip"
-          if [ ! -f "$ZIP" ]; then
-            echo "::error::NovaLink-v4.zip was not found at the repository root."
+          candidates=(NovaLink*.zip)
+          if [ "${#candidates[@]}" -eq 0 ]; then
+            echo "::error::No NovaLink*.zip file was found in the repository root."
             ls -la
             exit 1
           fi
 
-          if head -c 200 "$ZIP" | grep -q "git-lfs.github.com"; then
-            echo "::error::$ZIP is a Git LFS pointer, not the archive. Commit the real zip."
+          ZIP="$(
+            for z in "${candidates[@]}"; do
+              ts="$(git log -1 --format=%ct -- "$z" 2>/dev/null || true)"
+              [ -n "${ts}" ] || ts=0
+              printf '%010d\t%s\n' "$ts" "$z"
+            done | sort -t $'\t' -k1,1n -k2,2V | tail -n 1 | cut -f2-
+          )"
+
+          if [ -z "$ZIP" ] || [ ! -f "$ZIP" ]; then
+            echo "::error::Could not choose a NovaLink*.zip from the repository root."
+            printf '  %s\n' "${candidates[@]}"
             exit 1
           fi
 
+          echo "Selected zip: $ZIP"
+          if head -c 200 "$ZIP" | grep -q "git-lfs.github.com"; then
+            echo "::error::$ZIP is a Git LFS pointer, not the archive. Commit the real zip file."
+            exit 1
+          fi
           unzip -t "$ZIP" >/dev/null
 
           DEST="$RUNNER_TEMP/novalink-src"
@@ -48,71 +66,82 @@ jobs:
           rm -rf "$DEST/__MACOSX"
 
           mapfile -t CANDIDATES < <(
-            find "$DEST" -type f -name settings.gradle.kts -printf '%d %h\n' \
+            find "$DEST" -type f \( -name settings.gradle.kts -o -name settings.gradle \) -printf '%d %h\n' \
               | sort -n \
-              | cut -d' ' -f2-
+              | cut -d' ' -f2- \
+              | awk '!seen[$0]++'
           )
-
           if [ "${#CANDIDATES[@]}" -eq 0 ]; then
-            echo "::error::No settings.gradle.kts inside $ZIP."
+            echo "::error::No settings.gradle.kts or settings.gradle inside $ZIP."
             find "$DEST" -maxdepth 3 -print | head -n 80
             exit 1
           fi
 
           PROJECT=""
+          APP_GRADLE=""
           for dir in "${CANDIDATES[@]}"; do
-            if { [ -f "$dir/app/build.gradle.kts" ] || [ -f "$dir/app/build.gradle" ]; } \
-              && find "$dir" -path '*/build/*' -prune -o -type f -name AndroidManifest.xml -print -quit | grep -q .; then
+            gradle_file=""
+            if [ -f "$dir/app/build.gradle.kts" ]; then
+              gradle_file="$dir/app/build.gradle.kts"
+            elif [ -f "$dir/app/build.gradle" ]; then
+              gradle_file="$dir/app/build.gradle"
+            else
+              while IFS= read -r gf; do
+                if grep -q 'com.android.application' "$gf"; then
+                  gradle_file="$gf"
+                  break
+                fi
+              done < <(find "$dir" -path '*/build/*' -prune -o -type f \( -name build.gradle.kts -o -name build.gradle \) -print)
+            fi
+            [ -n "$gradle_file" ] || continue
+            if find "$dir" -path '*/build/*' -prune -o -type f -name AndroidManifest.xml -print -quit | grep -q .; then
               PROJECT="$dir"
+              APP_GRADLE="$gradle_file"
               break
             fi
           done
 
           if [ -z "$PROJECT" ]; then
-            echo "::error::settings.gradle.kts was found, but the app Gradle file or AndroidManifest.xml was not."
+            echo "::error::A Gradle settings file was found, but no Android application module with AndroidManifest.xml was found."
             printf '  %s\n' "${CANDIDATES[@]}"
             exit 1
           fi
 
-          if [ -f "$PROJECT/app/build.gradle.kts" ]; then
-            APP_GRADLE="$PROJECT/app/build.gradle.kts"
-          else
-            APP_GRADLE="$PROJECT/app/build.gradle"
-          fi
           MANIFEST="$(find "$PROJECT" -path '*/build/*' -prune -o -type f -name AndroidManifest.xml -print -quit)"
-
           echo "Project:  $PROJECT"
-          echo "Gradle:   $APP_GRADLE"
+          echo "Module:   $APP_GRADLE"
           echo "Manifest: $MANIFEST"
-          test -f "$PROJECT/settings.gradle.kts"
+          test -f "$PROJECT/settings.gradle.kts" || test -f "$PROJECT/settings.gradle"
           test -f "$APP_GRADLE"
           test -f "$MANIFEST"
 
-          JAVA=17
-          if grep -R -q -E 'VERSION_21|JavaLanguageVersion\.of\(21\)|jvmToolchain\(21\)|jvmTarget[^0-9]*21|sourceCompatibility[^0-9]*21' \
-              --include='*.gradle' --include='*.gradle.kts' --include='*.toml' "$PROJECT"; then
-            JAVA=21
+          rel="$(realpath --relative-to="\( PROJECT" " \)(dirname "$APP_GRADLE")")"
+          if [ "$rel" = "." ]; then
+            TASK="assembleDebug"
+          else
+            TASK=":${rel//\//:}:assembleDebug"
           fi
 
           SDK="$(grep -R -h -E 'compileSdk(Version)?[[:space:]]*[=(]?[[:space:]]*[0-9]+' \
-              --include='*.gradle' --include='*.gradle.kts' "$PROJECT" \
-              | grep -oE '[0-9]+' | head -n 1 || true)"
+            --include='*.gradle' --include='*.gradle.kts' "$PROJECT" \
+            | grep -oE '[0-9]+' | head -n 1 || true)"
           if [ -z "${SDK:-}" ]; then
+            echo "compileSdk was not found. Gradle will still resolve the SDK during the build."
             SDK=35
           fi
 
           {
+            echo "zip=$ZIP"
             echo "dir=$PROJECT"
-            echo "java=$JAVA"
+            echo "task=$TASK"
             echo "sdk=$SDK"
           } >> "$GITHUB_OUTPUT"
-          echo "Using JDK $JAVA and compileSdk $SDK"
 
-      - name: Set up JDK
+      - name: Set up JDK 17
         uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: ${{ steps.project.outputs.java }}
+          java-version: "17"
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
@@ -120,7 +149,7 @@ jobs:
           packages: platform-tools
           accept-android-sdk-licenses: true
 
-      - name: Install the project SDK platform
+      - name: Install the SDK platform used by the project
         shell: bash
         env:
           COMPILE_SDK: ${{ steps.project.outputs.sdk }}
@@ -128,9 +157,16 @@ jobs:
           set -euo pipefail
           command -v sdkmanager
           sdkmanager --version
+          set +e
           set +o pipefail
           timeout 180 yes | sdkmanager --licenses
+          license_status=${PIPESTATUS[1]}
           set -o pipefail
+          set -e
+          if [ "$license_status" -ne 0 ]; then
+            echo "::error::sdkmanager --licenses failed with exit ${license_status}."
+            exit "$license_status"
+          fi
           sdkmanager --install "platforms;android-${COMPILE_SDK}" "platform-tools"
           BT="$(sdkmanager --list 2>/dev/null | awk -v api="$COMPILE_SDK" '$1 \~ "^build-tools;" api "\\." { print $1 }' | sort -V | tail -n 1 || true)"
           if [ -n "$BT" ]; then
@@ -142,34 +178,97 @@ jobs:
         shell: bash
         env:
           PROJECT_DIR: ${{ steps.project.outputs.dir }}
+          GRADLE_TASK: ${{ steps.project.outputs.task }}
         run: |
           set -euo pipefail
           cd "$PROJECT_DIR"
-          echo "sdk.dir=${ANDROID_SDK_ROOT}" > local.properties
+
+          SDK_ROOT="\( {ANDROID_SDK_ROOT:- \){ANDROID_HOME:-}}"
+          if [ -z "$SDK_ROOT" ]; then
+            echo "::error::ANDROID_SDK_ROOT is not set after Android SDK setup."
+            exit 1
+          fi
+          export ANDROID_SDK_ROOT="$SDK_ROOT"
+          export ANDROID_HOME="$SDK_ROOT"
+          echo "sdk.dir=${SDK_ROOT}" > local.properties
           export GRADLE_OPTS="-Dorg.gradle.jvmargs=-Xmx2g -Dfile.encoding=UTF-8"
 
-          if [ -f gradlew ]; then
+          if [ -f gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then
+            sed -i 's/\r$//' gradlew
             chmod +x gradlew
             GRADLE=(./gradlew)
+            echo "Using the project Gradle wrapper."
           elif [ -f gradle/wrapper/gradle-wrapper.properties ]; then
             URL="$(grep -E '^distributionUrl=' gradle/wrapper/gradle-wrapper.properties | head -n 1 | cut -d= -f2- | sed 's/\\//g')"
-            echo "No gradlew. Downloading $URL"
+            echo "Wrapper jar is missing. Downloading ${URL}"
             curl -fsSL "$URL" -o "$RUNNER_TEMP/gradle.zip"
+            rm -rf "$RUNNER_TEMP/gradle-dist"
             unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP/gradle-dist"
             BIN="$(find "$RUNNER_TEMP/gradle-dist" -type f -path '*/bin/gradle' | head -n 1)"
             test -n "$BIN"
             chmod +x "$BIN"
             GRADLE=("$BIN")
           else
-            echo "::error::No gradlew and no gradle-wrapper.properties. This zip cannot be built."
-            exit 1
+            AGP="$(grep -R -h -o -E 'com\.android\.tools\.build:gradle:[0-9.]+|com\.android\.application[^0-9]*[0-9]+\.[0-9]+(\.[0-9]+)?' \
+              --include='*.gradle' --include='*.gradle.kts' --include='*.toml' . \
+              | grep -o -E '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -n 1 || true)"
+            case "${AGP:-}" in
+              9.*) GRADLE_VERSION=9.1.0 ;;
+              8.13.*|8.12.*|8.11.*) GRADLE_VERSION=8.13 ;;
+              8.10.*|8.9.*) GRADLE_VERSION=8.11.1 ;;
+              8.8.*) GRADLE_VERSION=8.10.2 ;;
+              8.7.*) GRADLE_VERSION=8.9 ;;
+              8.6.*|8.5.*) GRADLE_VERSION=8.7 ;;
+              8.4.*) GRADLE_VERSION=8.6 ;;
+              8.3.*) GRADLE_VERSION=8.4 ;;
+              8.2.*) GRADLE_VERSION=8.2 ;;
+              8.1.*|8.0.*) GRADLE_VERSION=8.0 ;;
+              *) GRADLE_VERSION=8.11.1 ;;
+            esac
+            echo "No Gradle wrapper. AGP ${AGP:-unknown}. Downloading Gradle ${GRADLE_VERSION}."
+            URL="https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip"
+            curl -fsSL "$URL" -o "$RUNNER_TEMP/gradle.zip"
+            rm -rf "$RUNNER_TEMP/gradle-dist"
+            unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP/gradle-dist"
+            BIN="$(find "$RUNNER_TEMP/gradle-dist" -type f -path '*/bin/gradle' | head -n 1)"
+            test -n "$BIN"
+            chmod +x "$BIN"
+            GRADLE=("$BIN")
           fi
 
-          "${GRADLE[@]}" :app:assembleDebug --stacktrace --no-daemon
+          LOG="$RUNNER_TEMP/gradle.log"
+          : > "$LOG"
+          echo "log=$LOG" >> "$GITHUB_OUTPUT"
+
+          set +e
+          set +o pipefail
+          "${GRADLE[@]}" "$GRADLE_TASK" --stacktrace --no-daemon --console=plain 2>&1 | tee "$LOG"
+          gradle_status=${PIPESTATUS[0]}
+          tee_status=${PIPESTATUS[1]}
+          set -o pipefail
+          set -e
+
+          if [ "$tee_status" -ne 0 ]; then
+            echo "::error::Could not write the Gradle log."
+            exit "$tee_status"
+          fi
+
+          if [ "$gradle_status" -ne 0 ]; then
+            echo "========== FAILURE SUMMARY =========="
+            if grep -q '^\* What went wrong:' "$LOG"; then
+              awk '/^\* What went wrong:/{show=1} /^\* Try:/{if (show) exit} show{print}' "$LOG"
+            fi
+            echo "----- compiler and task errors -----"
+            grep -n -E '^\* What went wrong:|Execution failed for task|^> Task .+ FAILED|^e: |^error:|^Caused by:|Unresolved reference|^FAILURE:' "$LOG" \
+              | tail -n 100
+            echo "======================================"
+            echo "The complete Gradle output is in the gradle-failure-log artifact and above this summary."
+            exit "$gradle_status"
+          fi
 
           APK="$(find "$PROJECT_DIR" -type f -path '*/outputs/apk/debug/*.apk' | head -n 1)"
           if [ -z "$APK" ]; then
-            echo "::error::assembleDebug finished but no debug APK was produced."
+            echo "::error::$GRADLE_TASK finished but no debug APK was produced."
             exit 1
           fi
           cp "$APK" "$RUNNER_TEMP/NovaLink-debug.apk"
@@ -177,48 +276,19 @@ jobs:
           ls -lh "$RUNNER_TEMP/NovaLink-debug.apk"
 
       - name: Upload debug APK
+        if: success()
         uses: actions/upload-artifact@v6
         with:
           name: NovaLink-debug
-          path: ${{ steps.build.outputs.apk }}
+          path: ${{ runner.temp }}/NovaLink-debug.apk
           if-no-files-found: error
           retention-days: 14
 
-      - name: Update repository from the verified project
-        shell: bash
-        env:
-          PROJECT_DIR: ${{ steps.project.outputs.dir }}
-        run: |
-          set -euo pipefail
-          test -f "$PROJECT_DIR/settings.gradle.kts"
-          test -f "$PROJECT_DIR/app/build.gradle.kts" || test -f "$PROJECT_DIR/app/build.gradle"
-
-          cp .github/workflows/android.yml "$RUNNER_TEMP/android.yml.keep"
-
-          rsync -a \
-            --exclude '.git/' \
-            --exclude '.github/' \
-            --exclude '.gradle/' \
-            --exclude '.idea/' \
-            --exclude 'build/' \
-            --exclude 'local.properties' \
-            --exclude '*.zip' \
-            --exclude '*.apk' \
-            --exclude '*.aab' \
-            "$PROJECT_DIR"/ "$GITHUB_WORKSPACE"/
-
-          mkdir -p .github/workflows
-          cp "$RUNNER_TEMP/android.yml.keep" .github/workflows/android.yml
-
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A
-          git checkout -- .github/workflows/android.yml
-
-          if git diff --cached --quiet; then
-            echo "Build succeeded. No project file changes to commit."
-            exit 0
-          fi
-
-          git commit -m "Update project files from NovaLink-v4.zip after a successful debug build"
-          git push origin "HEAD:${GITHUB_REF_NAME}"
+      - name: Upload Gradle log
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: gradle-failure-log
+          path: ${{ runner.temp }}/gradle.log
+          if-no-files-found: warn
+          retention-days: 14
