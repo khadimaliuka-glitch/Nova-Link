@@ -1,69 +1,224 @@
 name: Android build
 
 on:
-  workflow_dispatch:
   push:
-    paths:
-      - 'NovaLink*.zip'
-      - '.github/workflows/android.yml'
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-build-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build:
+    name: Assemble debug APK
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
+      - name: Checkout
+        uses: actions/checkout@v5
 
-      - name: Set up Java
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.13'
-
-      - name: Extract Android project
+      - name: Locate and extract NovaLink-v4.zip
+        id: project
+        shell: bash
         run: |
-          ZIP=""
-          BEST=0
-          for f in NovaLink*.zip; do
-            [ -f "$f" ] || continue
-            T=$(git log -1 --format=%ct -- "$f" 2>/dev/null || echo 0)
-            [ -z "$T" ] && T=0
-            if [ "$T" -ge "$BEST" ]; then BEST=$T; ZIP="$f"; fi
-          done
-          if [ -z "$ZIP" ]; then
-            echo "::error::No NovaLink*.zip found in repository root."
+          set -euo pipefail
+
+          ZIP="NovaLink-v4.zip"
+          if [ ! -f "$ZIP" ]; then
+            echo "::error::NovaLink-v4.zip was not found at the repository root."
+            ls -la
             exit 1
           fi
-          echo "Using $ZIP"
-          rm -rf unpacked
-          mkdir unpacked
-          unzip -q "$ZIP" -d unpacked
 
-      - name: Fix missing import
-        run: |
-          FILE=$(find unpacked -path '*/com/novalink/app/MainActivity.kt' | head -n 1)
-          if ! grep -q '^import androidx.compose.runtime.saveable.rememberSaveable' "$FILE"; then
-            sed -i '/^package /a import androidx.compose.runtime.saveable.rememberSaveable' "$FILE"
+          if head -c 200 "$ZIP" | grep -q "git-lfs.github.com"; then
+            echo "::error::$ZIP is a Git LFS pointer, not the archive. Commit the real zip."
+            exit 1
           fi
-          grep -n 'rememberSaveable' "$FILE"
+
+          unzip -t "$ZIP" >/dev/null
+
+          DEST="$RUNNER_TEMP/novalink-src"
+          rm -rf "$DEST"
+          mkdir -p "$DEST"
+          unzip -q "$ZIP" -d "$DEST"
+          rm -rf "$DEST/__MACOSX"
+
+          mapfile -t CANDIDATES < <(
+            find "$DEST" -type f -name settings.gradle.kts -printf '%d %h\n' \
+              | sort -n \
+              | cut -d' ' -f2-
+          )
+
+          if [ "${#CANDIDATES[@]}" -eq 0 ]; then
+            echo "::error::No settings.gradle.kts inside $ZIP."
+            find "$DEST" -maxdepth 3 -print | head -n 80
+            exit 1
+          fi
+
+          PROJECT=""
+          for dir in "${CANDIDATES[@]}"; do
+            if { [ -f "$dir/app/build.gradle.kts" ] || [ -f "$dir/app/build.gradle" ]; } \
+              && find "$dir" -path '*/build/*' -prune -o -type f -name AndroidManifest.xml -print -quit | grep -q .; then
+              PROJECT="$dir"
+              break
+            fi
+          done
+
+          if [ -z "$PROJECT" ]; then
+            echo "::error::settings.gradle.kts was found, but the app Gradle file or AndroidManifest.xml was not."
+            printf '  %s\n' "${CANDIDATES[@]}"
+            exit 1
+          fi
+
+          if [ -f "$PROJECT/app/build.gradle.kts" ]; then
+            APP_GRADLE="$PROJECT/app/build.gradle.kts"
+          else
+            APP_GRADLE="$PROJECT/app/build.gradle"
+          fi
+          MANIFEST="$(find "$PROJECT" -path '*/build/*' -prune -o -type f -name AndroidManifest.xml -print -quit)"
+
+          echo "Project:  $PROJECT"
+          echo "Gradle:   $APP_GRADLE"
+          echo "Manifest: $MANIFEST"
+          test -f "$PROJECT/settings.gradle.kts"
+          test -f "$APP_GRADLE"
+          test -f "$MANIFEST"
+
+          JAVA=17
+          if grep -R -q -E 'VERSION_21|JavaLanguageVersion\.of\(21\)|jvmToolchain\(21\)|jvmTarget[^0-9]*21|sourceCompatibility[^0-9]*21' \
+              --include='*.gradle' --include='*.gradle.kts' --include='*.toml' "$PROJECT"; then
+            JAVA=21
+          fi
+
+          SDK="$(grep -R -h -E 'compileSdk(Version)?[[:space:]]*[=(]?[[:space:]]*[0-9]+' \
+              --include='*.gradle' --include='*.gradle.kts' "$PROJECT" \
+              | grep -oE '[0-9]+' | head -n 1 || true)"
+          if [ -z "${SDK:-}" ]; then
+            SDK=35
+          fi
+
+          {
+            echo "dir=$PROJECT"
+            echo "java=$JAVA"
+            echo "sdk=$SDK"
+          } >> "$GITHUB_OUTPUT"
+          echo "Using JDK $JAVA and compileSdk $SDK"
+
+      - name: Set up JDK
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: ${{ steps.project.outputs.java }}
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools
+          accept-android-sdk-licenses: true
+
+      - name: Install the project SDK platform
+        shell: bash
+        env:
+          COMPILE_SDK: ${{ steps.project.outputs.sdk }}
+        run: |
+          set -euo pipefail
+          command -v sdkmanager
+          sdkmanager --version
+          set +o pipefail
+          timeout 180 yes | sdkmanager --licenses
+          set -o pipefail
+          sdkmanager --install "platforms;android-${COMPILE_SDK}" "platform-tools"
+          BT="$(sdkmanager --list 2>/dev/null | awk -v api="$COMPILE_SDK" '$1 \~ "^build-tools;" api "\\." { print $1 }' | sort -V | tail -n 1 || true)"
+          if [ -n "$BT" ]; then
+            sdkmanager --install "$BT"
+          fi
 
       - name: Build debug APK
+        id: build
+        shell: bash
+        env:
+          PROJECT_DIR: ${{ steps.project.outputs.dir }}
         run: |
-          PROJECT_DIR=$(find "$GITHUB_WORKSPACE/unpacked" -name settings.gradle.kts -printf '%h\n' | head -n 1)
+          set -euo pipefail
           cd "$PROJECT_DIR"
-          gradle assembleDebug --stacktrace
+          echo "sdk.dir=${ANDROID_SDK_ROOT}" > local.properties
+          export GRADLE_OPTS="-Dorg.gradle.jvmargs=-Xmx2g -Dfile.encoding=UTF-8"
 
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
+          if [ -f gradlew ]; then
+            chmod +x gradlew
+            GRADLE=(./gradlew)
+          elif [ -f gradle/wrapper/gradle-wrapper.properties ]; then
+            URL="$(grep -E '^distributionUrl=' gradle/wrapper/gradle-wrapper.properties | head -n 1 | cut -d= -f2- | sed 's/\\//g')"
+            echo "No gradlew. Downloading $URL"
+            curl -fsSL "$URL" -o "$RUNNER_TEMP/gradle.zip"
+            unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP/gradle-dist"
+            BIN="$(find "$RUNNER_TEMP/gradle-dist" -type f -path '*/bin/gradle' | head -n 1)"
+            test -n "$BIN"
+            chmod +x "$BIN"
+            GRADLE=("$BIN")
+          else
+            echo "::error::No gradlew and no gradle-wrapper.properties. This zip cannot be built."
+            exit 1
+          fi
+
+          "${GRADLE[@]}" :app:assembleDebug --stacktrace --no-daemon
+
+          APK="$(find "$PROJECT_DIR" -type f -path '*/outputs/apk/debug/*.apk' | head -n 1)"
+          if [ -z "$APK" ]; then
+            echo "::error::assembleDebug finished but no debug APK was produced."
+            exit 1
+          fi
+          cp "$APK" "$RUNNER_TEMP/NovaLink-debug.apk"
+          echo "apk=$RUNNER_TEMP/NovaLink-debug.apk" >> "$GITHUB_OUTPUT"
+          ls -lh "$RUNNER_TEMP/NovaLink-debug.apk"
+
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v6
         with:
-          name: novalink-debug-apk
-          path: unpacked/**/build/outputs/apk/debug/*.apk
+          name: NovaLink-debug
+          path: ${{ steps.build.outputs.apk }}
           if-no-files-found: error
+          retention-days: 14
+
+      - name: Update repository from the verified project
+        shell: bash
+        env:
+          PROJECT_DIR: ${{ steps.project.outputs.dir }}
+        run: |
+          set -euo pipefail
+          test -f "$PROJECT_DIR/settings.gradle.kts"
+          test -f "$PROJECT_DIR/app/build.gradle.kts" || test -f "$PROJECT_DIR/app/build.gradle"
+
+          cp .github/workflows/android.yml "$RUNNER_TEMP/android.yml.keep"
+
+          rsync -a \
+            --exclude '.git/' \
+            --exclude '.github/' \
+            --exclude '.gradle/' \
+            --exclude '.idea/' \
+            --exclude 'build/' \
+            --exclude 'local.properties' \
+            --exclude '*.zip' \
+            --exclude '*.apk' \
+            --exclude '*.aab' \
+            "$PROJECT_DIR"/ "$GITHUB_WORKSPACE"/
+
+          mkdir -p .github/workflows
+          cp "$RUNNER_TEMP/android.yml.keep" .github/workflows/android.yml
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git checkout -- .github/workflows/android.yml
+
+          if git diff --cached --quiet; then
+            echo "Build succeeded. No project file changes to commit."
+            exit 0
+          fi
+
+          git commit -m "Update project files from NovaLink-v4.zip after a successful debug build"
+          git push origin "HEAD:${GITHUB_REF_NAME}"
