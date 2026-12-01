@@ -1,51 +1,88 @@
-name: Android build
+name: NOVA LINK Android Build
 
 on:
   workflow_dispatch:
   push:
     paths:
-      - NovaLink-v2.zip
+      - 'NovaLink-v4.zip'
       - '.github/workflows/android.yml'
+
+permissions:
+  contents: write
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 45
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Java
+      - name: Set up Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.13'
 
-      - name: Extract Android project
+      - name: Extract latest project
         run: |
-          mkdir unpacked
-          unzip -q NovaLink-v2.zip -d unpacked
+          test -f NovaLink-v4.zip
+          mkdir -p unpacked
+          unzip -q NovaLink-v4.zip -d unpacked
 
-      - name: Fix missing import
-        run: |
-          FILE=$(find unpacked -path '*/com/novalink/app/MainActivity.kt' | head -n 1)
-          sed -i '/^package /a import androidx.compose.runtime.saveable.rememberSaveable' "$FILE"
-          grep -n 'rememberSaveable' "$FILE"
+          PROJECT_DIR=$(find "$GITHUB_WORKSPACE/unpacked" \
+            -name settings.gradle.kts -printf '%h\n' | head -n 1)
 
-      - name: Build debug APK
+          if [ -z "$PROJECT_DIR" ]; then
+            echo "ERROR: settings.gradle.kts not found"
+            exit 1
+          fi
+
+          test -f "$PROJECT_DIR/app/build.gradle.kts"
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+      - name: Update GitHub project folders
         run: |
-          PROJECT_DIR=$(find "$GITHUB_WORKSPACE/unpacked" -name settings.gradle.kts -printf '%h\n' | head -n 1)
-          cd "$PROJECT_DIR"
-          gradle assembleDebug --stacktrace
+          sudo apt-get update -qq
+          sudo apt-get install -y rsync
+
+          rsync -a --delete \
+            --exclude='.git/' \
+            --exclude='.github/' \
+            --exclude='*.zip' \
+            "$PROJECT_DIR/" "$GITHUB_WORKSPACE/"
+
+      - name: Build updated APK
+        run: |
+          gradle -p "$GITHUB_WORKSPACE" assembleDebug \
+            --no-daemon --stacktrace
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: novalink-debug-apk
-          path: unpacked/**/build/outputs/apk/debug/*.apk
+          name: NOVA-LINK-v4-debug-APK
+          path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+
+      - name: Save updated project to GitHub
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add -A -- . ':!*.zip' ':!.github'
+
+          if ! git diff --cached --quiet; then
+            git commit -m "Update NOVA LINK project from v4"
+            git push
+          else
+            echo "No project changes to commit"
+          fi
