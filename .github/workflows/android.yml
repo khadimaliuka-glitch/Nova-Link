@@ -7,13 +7,18 @@ on:
       - 'NovaLink*.zip'
       - '.github/workflows/android.yml'
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 45
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
 
       - name: Set up Java
         uses: actions/setup-java@v5
@@ -26,16 +31,25 @@ jobs:
         with:
           gradle-version: '8.13'
 
-      - name: Extract Android project
+      - name: Find newest ZIP and extract
         run: |
-          if [ -f NovaLink-updated.zip ]; then ZIP=NovaLink-updated.zip
-          elif [ -f NovaLink-v4.zip ]; then ZIP=NovaLink-v4.zip
-          else echo "::error::No NovaLink zip found in repository root."; exit 1
+          ZIP=""
+          BEST=0
+          for f in NovaLink*.zip; do
+            [ -f "$f" ] || continue
+            T=$(git log -1 --format=%ct -- "$f" 2>/dev/null || echo 0)
+            [ -z "$T" ] && T=0
+            if [ "$T" -ge "$BEST" ]; then BEST=$T; ZIP="$f"; fi
+          done
+          if [ -z "$ZIP" ]; then
+            echo "::error::No NovaLink*.zip found in the repository root."
+            exit 1
           fi
           echo "Using $ZIP"
+          echo "ZIP_NAME=$ZIP" >> "$GITHUB_ENV"
           rm -rf unpacked
           mkdir unpacked
-          unzip -q "$ZIP" -d unpacked
+          unzip -q "$ZIP" -d unpacked -x '__MACOSX/*'
 
       - name: Fix missing import
         run: |
@@ -47,7 +61,8 @@ jobs:
 
       - name: Build debug APK
         run: |
-          PROJECT_DIR=$(find "$GITHUB_WORKSPACE/unpacked" -name settings.gradle.kts -printf '%h\n' | head -n 1)
+          PROJECT_DIR=$(find "$GITHUB_WORKSPACE/unpacked" -name settings.gradle.kts -printf '%d %h\n' | sort -n | head -n 1 | cut -d' ' -f2-)
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
           cd "$PROJECT_DIR"
           set -o pipefail
           gradle assembleDebug --stacktrace --console=plain 2>&1 | tee "$RUNNER_TEMP/build.log"
@@ -81,3 +96,34 @@ jobs:
           name: novalink-debug-apk
           path: unpacked/**/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+
+      - name: Update repository project files from ZIP
+        if: success()
+        run: |
+          SRC=$(find "$GITHUB_WORKSPACE/unpacked" -name settings.gradle.kts -printf '%d %h\n' | sort -n | head -n 1 | cut -d' ' -f2-)
+          EXISTING=$(find . -name settings.gradle.kts -not -path './unpacked/*' -not -path './.git/*' -printf '%d %h\n' | sort -n | head -n 1 | cut -d' ' -f2-)
+          DEST="${EXISTING:-.}"
+          echo "Syncing $SRC -> $DEST"
+          rsync -a \
+            --exclude='.git/' \
+            --exclude='.github/' \
+            --exclude='build/' \
+            --exclude='.gradle/' \
+            --exclude='local.properties' \
+            --exclude='*.zip' \
+            "$SRC"/ "$DEST"/
+          rm -rf unpacked
+
+      - name: Commit and push
+        if: success()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Nothing to commit."
+            exit 0
+          fi
+          git commit -m "Update project files from $ZIP_NAME [skip ci]"
+          git pull --rebase origin "${GITHUB_REF_NAME}"
+          git push origin "HEAD:${GITHUB_REF_NAME}"
