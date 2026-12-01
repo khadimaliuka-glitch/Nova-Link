@@ -115,12 +115,21 @@ jobs:
           test -f "$APP_GRADLE"
           test -f "$MANIFEST"
 
-          rel="$(realpath --relative-to="\( PROJECT" " \)(dirname "$APP_GRADLE")")"
-          if [ "$rel" = "." ]; then
-            TASK="assembleDebug"
-          else
-            TASK=":${rel//\//:}:assembleDebug"
-          fi
+          module_dir="${APP_GRADLE%/*}"
+          case "$module_dir" in
+            "$PROJECT")
+              TASK="assembleDebug"
+              ;;
+            "$PROJECT"/*)
+              rel="${module_dir#"$PROJECT"/}"
+              TASK=":${rel//\//:}:assembleDebug"
+              ;;
+            *)
+              echo "::error::Module directory is outside the project: $module_dir"
+              exit 1
+              ;;
+          esac
+          echo "Task: $TASK"
 
           SDK="$(grep -R -h -E 'compileSdk(Version)?[[:space:]]*[=(]?[[:space:]]*[0-9]+' \
             --include='*.gradle' --include='*.gradle.kts' "$PROJECT" \
