@@ -168,10 +168,16 @@ jobs:
           sdkmanager --version
           set +e
           set +o pipefail
+          set +u
           timeout 180 yes | sdkmanager --licenses
-          license_status=${PIPESTATUS[1]}
+          statuses=("${PIPESTATUS[@]}")
+          set -u
           set -o pipefail
           set -e
+          license_status=1
+          if [ "${#statuses[@]}" -ge 2 ]; then
+            license_status="${statuses[1]}"
+          fi
           if [ "$license_status" -ne 0 ]; then
             echo "::error::sdkmanager --licenses failed with exit ${license_status}."
             exit "$license_status"
@@ -251,11 +257,17 @@ jobs:
 
           set +e
           set +o pipefail
+          set +u
           "${GRADLE[@]}" "$GRADLE_TASK" --stacktrace --no-daemon --console=plain 2>&1 | tee "$LOG"
-          gradle_status=${PIPESTATUS[0]}
-          tee_status=${PIPESTATUS[1]}
+          statuses=("${PIPESTATUS[@]}")
+          set -u
           set -o pipefail
           set -e
+          gradle_status="${statuses[0]}"
+          tee_status=0
+          if [ "${#statuses[@]}" -ge 2 ]; then
+            tee_status="${statuses[1]}"
+          fi
 
           if [ "$tee_status" -ne 0 ]; then
             echo "::error::Could not write the Gradle log."
