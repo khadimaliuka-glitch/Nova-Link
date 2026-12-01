@@ -3,10 +3,46 @@
 Offline Android-to-Android text messaging, location sharing and text status.
 No SIM, no internet, no server, no extra hardware.
 
-## Status: NOT YET BUILT OR TESTED
+## Update 2026-12-01 (everything below is UNCOMPILED and UNTESTED on devices)
+No Android SDK / Gradle / Kotlin compiler was available, so NOTHING here has been built, unit-tested or run.
+Library calls were checked against official docs/javadoc only for: zxing-android-embedded 4.3.0 (ScanContract/ScanOptions,
+needs SDK 24+), osmdroid 6.1.x CacheManager (possibleTilesInArea, downloadAreaAsyncNoUI, cleanAreaAsync) and
+SqlTileWriter (purgeCache, getSize). Room 2.6.1 + KSP 1.9.24-1.0.20 versions were NOT verified against each other.
+
+Contents of the source tree (reviewed, not compiled):
+- Emergency contacts (encrypted, Call/SMS via intents, no silent sending), SOS delivery status, low-battery alerts.
+- Wi-Fi Direct (link/WifiDirectManager.kt, link/Transport.kt): same encrypted Session protocol over TCP; optional, off by
+  default; Bluetooth is unaffected. Connection type shown in the UI.
+- QR pairing (data/QrPayload.kt, ui/QrScreens.kt): signed public identity only, 10-minute validity, then the normal
+  6-digit confirmation on both phones.
+- Room database (db/*, data/Store.kt): peers, messages, fixes, history, mesh queue, regions, places; sensitive fields
+  encrypted with an Android Keystore AES-256-GCM key; one-time migration from the old SharedPreferences.
+- Mesh (mesh/*): signed, end-to-end encrypted store-and-forward envelopes with ids, duplicate suppression, hop limit,
+  expiry, acks, retry with backoff. Needs other NOVA LINK phones as relays; range is NOT unlimited.
+- Maps (maps/*, ui/MapScreen.kt, ui/OfflineMapsScreen.kt): osmdroid tile downloads (max 15,000 tiles per region) stored
+  locally, offline display, region list/delete, free-space display.
+
+Honest limits of the maps feature:
+- Offline SEARCH covers only saved places, paired devices and a built-in list of ~30 Pakistani cities. No street/address/POI search.
+- Routing is a STRAIGHT LINE with distance and bearing. There is NO road routing engine and no turn-by-turn.
+- Downloads use the public OpenStreetMap tile server, whose policy limits bulk downloading.
+Unit tests written (not run): BatteryAlertTrackerTest, EmergencyRulesTest, QrPayloadTest, MeshPolicyTest,
+MeshEnvelopeTest, DirectRouteTest, GeoMathTest. No instrumented tests exist; Wi-Fi Direct, camera scanning, Room
+migration and mesh over real radios have never been exercised.
+
+## Status: NOT YET BUILT OR TESTED (changes of 2026-11-30 also uncompiled)
+Update 2026-11-30: automatic two-way live location added (Core.peerFix, Session "p" frame, LinkService location
+tracking, new Location screen, GeoMath + GeoMathTest). Written without a compiler: no Android SDK was available.
 This code was written without a compiler or phones available. It may contain compile errors
 and has never been run on a device. Treat it as a first draft. Run the GitHub build, then test
 with two real phones, and send back any error text so it can be fixed.
+
+## Redesign (2026-11-30, second pass, uncompiled)
+Visible changes: new Home dashboard (animated radar hero, live stats, quick access, recent activity), floating
+navigation bar, new Map tab (real OpenStreetMap via osmdroid, adds INTERNET permission for tiles only), device
+dashboard (battery, charging, carrier, SIM, Wi-Fi, Bluetooth received from the paired phone), Emergency screen
+(real SOS text + location to paired devices). Not implemented: light theme, Urdu, voice/image/video/file chat,
+read receipts, emergency contacts, safe zones, offline map packages, route display, Wi-Fi Direct, mesh.
 
 ## What is implemented
 - Splash, Home, Nearby, Pairing, Chat, Location, Text status, Settings (dark theme, Compose).
@@ -19,16 +55,20 @@ with two real phones, and send back any error text so it can be fixed.
 - Trusted devices reconnect automatically while NOVA LINK is on (foreground service, visible notification).
 - Notification when a trusted device really connects (max once per minute per device).
 - Messages: Queued -> Sent -> Delivered (acknowledged). Unacknowledged texts are re-sent on reconnect.
-- Location: one-shot or live (live only while the app is open), sent only to connected trusted devices.
+- Location: automatic two-way sharing. While at least one trusted device is connected, GPS runs inside the
+  foreground service and each position is sent (encrypted, not added to chat) to every connected trusted device.
+  Received positions are stored as "last known" with a timestamp and shown after disconnection.
+  Unpairing removes the device and its stored position at once. "Send once" chat locations still exist as before.
 
 ## Not included / limits
-- Wi-Fi Direct is NOT implemented. Range and speed are those of Bluetooth LE.
+- Wi-Fi Direct is optional (see above); without it range and speed are those of Bluetooth LE.
 - No distance is guaranteed. Walls, bodies, phone models and interference all matter.
 - No boot auto-start. Open the app and tap "Turn on" after a reboot.
-- Live location stops when the app leaves the screen (no background-location permission is requested).
+- Live location needs the Precise location permission and the foreground service started from the open app.
+  After a reboot or if Android kills the service you must reopen the app (no boot auto-start, no ACCESS_BACKGROUND_LOCATION).
 - Android or the phone maker may still limit background scanning (battery saver, Doze).
 - No Accessibility Service, no permission bypass.
-- Messages are stored unencrypted in app-private storage on the phone.
+- Messages and trusted devices are stored encrypted in the Room database (see above; unverified on devices).
 
 ## Build with GitHub only (phone is enough)
 1. Create a repository on github.com (browser) and upload every file/folder of this project,
