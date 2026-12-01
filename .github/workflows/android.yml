@@ -1,14 +1,23 @@
-name: NOVA LINK Android Build
+name: Android build
 
 on:
-  workflow_dispatch:
   push:
-    paths:
-      - 'NovaLink-v4.zip'
-      - '.github/workflows/android.yml'
+    branches: [main, master]
+    paths-ignore:
+      - "**/*.md"
+  workflow_dispatch:
+
+concurrency:
+  group: android-build-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: write
+
+env:
+  ZIP_NAME: NovaLink-v4.zip
+  ANDROID_PLATFORM: android-34
+  ANDROID_BUILD_TOOLS: 34.0.0
 
 jobs:
   build:
@@ -17,69 +26,154 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
 
       - name: Set up Java 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: "17"
+
+      - name: Set up Android SDK command-line tools
+        uses: android-actions/setup-android@v3
+        with:
+          cmdline-tools-version: 11076708
+          packages: ""
+          accept-android-sdk-licenses: false
+          log-accepted-android-sdk-licenses: false
+
+      - name: Accept licenses and install SDK packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          "$SDKMANAGER" --version
+          "$SDKMANAGER" --licenses < <(yes) > /dev/null
+          "$SDKMANAGER" --install \
+            "platform-tools" \
+            "platforms;${ANDROID_PLATFORM}" \
+            "build-tools;${ANDROID_BUILD_TOOLS}"
+          "$SDKMANAGER" --list_installed
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.13'
+          gradle-version: "8.9"
 
-      - name: Extract latest project
+      - name: Extract ZIP
+        shell: bash
         run: |
-          test -f NovaLink-v4.zip
-          mkdir -p unpacked
-          unzip -q NovaLink-v4.zip -d unpacked
-
-          PROJECT_DIR=$(find "$GITHUB_WORKSPACE/unpacked" \
-            -name settings.gradle.kts -printf '%h\n' | head -n 1)
-
-          if [ -z "$PROJECT_DIR" ]; then
-            echo "ERROR: settings.gradle.kts not found"
+          set -euo pipefail
+          ZIP_PATH="$(find "$GITHUB_WORKSPACE" -maxdepth 3 -type f -name "$ZIP_NAME" -not -path '*/.git/*' | head -n 1)"
+          if [ -z "$ZIP_PATH" ]; then
+            echo "::error::$ZIP_NAME was not found in the repository."
             exit 1
           fi
+          echo "Using ZIP: $ZIP_PATH"
+          UNPACK_DIR="$RUNNER_TEMP/unpacked"
+          rm -rf "$UNPACK_DIR"
+          mkdir -p "$UNPACK_DIR"
+          unzip -q -o "$ZIP_PATH" -d "$UNPACK_DIR" -x "__MACOSX/*" "*/.DS_Store"
+          echo "UNPACK_DIR=$UNPACK_DIR" >> "$GITHUB_ENV"
 
-          test -f "$PROJECT_DIR/app/build.gradle.kts"
+      - name: Detect Android project directory
+        shell: bash
+        run: |
+          set -euo pipefail
+          SETTINGS_FILE="$(find "$UNPACK_DIR" -type f \( -name 'settings.gradle.kts' -o -name 'settings.gradle' \) -not -path '*/__MACOSX/*' \
+            | awk '{ print gsub("/","/") " " $0 }' | sort -n | head -n 1 | cut -d' ' -f2-)"
+          if [ -z "$SETTINGS_FILE" ]; then
+            echo "::error::No settings.gradle(.kts) found inside $ZIP_NAME."
+            exit 1
+          fi
+          PROJECT_DIR="$(dirname "$SETTINGS_FILE")"
+          echo "Detected Android project directory: $PROJECT_DIR"
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          ls -la "$PROJECT_DIR"
 
-      - name: Update GitHub project folders
+      - name: Build debug APK
+        shell: bash
+        working-directory: ${{ env.PROJECT_DIR }}
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y rsync
+          set -euo pipefail
+          if [ -f ./gradlew ]; then
+            chmod +x ./gradlew
+            ./gradlew assembleDebug --stacktrace 2>&1 | tee "$RUNNER_TEMP/build-debug.log"
+          else
+            gradle assembleDebug --stacktrace 2>&1 | tee "$RUNNER_TEMP/build-debug.log"
+          fi
 
-          rsync -a --delete \
-            --exclude='.git/' \
-            --exclude='.github/' \
-            --exclude='*.zip' \
-            "$PROJECT_DIR/" "$GITHUB_WORKSPACE/"
-
-      - name: Build updated APK
+      - name: Report build errors
+        if: failure()
+        shell: bash
         run: |
-          gradle -p "$GITHUB_WORKSPACE" assembleDebug \
-            --no-daemon --stacktrace
+          {
+            echo "## Build failed"
+            echo '```'
+            grep -hE "^e: |error:|FAILED|What went wrong" -A3 "$RUNNER_TEMP/build-debug.log" 2>/dev/null | head -80 || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload APK
+      - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: NOVA-LINK-v4-debug-APK
-          path: app/build/outputs/apk/debug/*.apk
+          name: novalink-debug-apk
+          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
 
-      - name: Save updated project to GitHub
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: |
+            ${{ runner.temp }}/build-debug.log
+            ${{ env.PROJECT_DIR }}/app/build/reports/**
+          if-no-files-found: ignore
+
+      - name: Update GitHub project folders with latest ZIP contents
+        if: success()
+        shell: bash
         run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE"
+
+          # Locate the existing project folder in the repository (shallowest settings.gradle[.kts]).
+          EXISTING_SETTINGS="$(find . -type f \( -name 'settings.gradle.kts' -o -name 'settings.gradle' \) \
+            -not -path './.git/*' -not -path '*/build/*' -not -path '*/.gradle/*' \
+            | awk '{ print gsub("/","/") " " $0 }' | sort -n | head -n 1 | cut -d' ' -f2-)"
+
+          if [ -n "$EXISTING_SETTINGS" ]; then
+            DEST_DIR="$(dirname "$EXISTING_SETTINGS")"
+          else
+            DEST_DIR="."
+          fi
+          echo "Syncing ZIP contents into: $DEST_DIR"
+
+          rsync -a \
+            --exclude='.git/' \
+            --exclude='.github/' \
+            --exclude='build/' \
+            --exclude='.gradle/' \
+            --exclude='local.properties' \
+            --exclude='*.zip' \
+            "$PROJECT_DIR"/ "$DEST_DIR"/
+
+      - name: Commit and push updated project files
+        if: success()
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-
-          git add -A -- . ':!*.zip' ':!.github'
-
-          if ! git diff --cached --quiet; then
-            git commit -m "Update NOVA LINK project from v4"
-            git push
-          else
-            echo "No project changes to commit"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Repository already matches $ZIP_NAME. Nothing to commit."
+            exit 0
           fi
+          git commit -m "Update project files from $ZIP_NAME [skip ci]"
+          git pull --rebase origin "${GITHUB_REF_NAME}"
+          git push origin "HEAD:${GITHUB_REF_NAME}"
