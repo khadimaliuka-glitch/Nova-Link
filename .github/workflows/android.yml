@@ -1,19 +1,54 @@
-      - name: Report build errors
-        if: failure()
-        shell: bash
+name: Android build
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - NovaLink-v4.zip
+      - '.github/workflows/android.yml'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+
+      - name: Extract Android project
         run: |
-          LOG="$RUNNER_TEMP/build-debug.log"
-          if [ -f "$LOG" ]; then
-            grep -E "^e: " "$LOG" | sed 's#file://##; s#/home/runner/work/_temp/unpacked/##' | head -40 | while IFS= read -r line; do
-              msg="${line#e: }"
-              file="$(echo "$msg" | sed -E 's#^([^: ]+\.kt).*#\1#')"
-              ln="$(echo "$msg" | sed -nE 's#^[^: ]+\.kt:([0-9]+).*#\1#p')"
-              echo "::error file=${file},line=${ln:-1}::${msg}"
-            done
-            {
-              echo "## Build failed"
-              echo '```'
-              grep -E "^e: " "$LOG" | sed 's#file://##; s#/home/runner/work/_temp/unpacked/##' | fold -s -w 40 | head -300
-              echo '```'
-            } >> "$GITHUB_STEP_SUMMARY"
+          rm -rf unpacked
+          mkdir unpacked
+          unzip -q NovaLink-v4.zip -d unpacked
+
+      - name: Fix missing import
+        run: |
+          FILE=$(find unpacked -path '*/com/novalink/app/MainActivity.kt' | head -n 1)
+          if ! grep -q '^import androidx.compose.runtime.saveable.rememberSaveable' "$FILE"; then
+            sed -i '/^package /a import androidx.compose.runtime.saveable.rememberSaveable' "$FILE"
           fi
+          grep -n 'rememberSaveable' "$FILE"
+
+      - name: Build debug APK
+        run: |
+          PROJECT_DIR=$(find "$GITHUB_WORKSPACE/unpacked" -name settings.gradle.kts -printf '%h\n' | head -n 1)
+          cd "$PROJECT_DIR"
+          gradle assembleDebug --stacktrace
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: novalink-debug-apk
+          path: unpacked/**/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
