@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
   push:
     paths:
-      - 'NovaLink.zip'
+      - 'NovaLink-updated.zip'
       - '.github/workflows/android.yml'
 
 jobs:
@@ -29,7 +29,7 @@ jobs:
       - name: Extract Android project
         run: |
           mkdir unpacked
-          unzip -q NovaLink.zip -d unpacked
+          unzip -q NovaLink-updated.zip -d unpacked
 
       - name: Fix missing import
         run: |
