@@ -86,11 +86,53 @@ jobs:
              [ ! -f "$PROJECT_DIR/app/build.gradle.kts" ] || \
              [ ! -f "$PROJECT_DIR/app/src/main/AndroidManifest.xml" ]; then
             echo "The extracted Android project is incomplete."
-            echo "Expected build.gradle.kts, app/build.gradle.kts, and app/src/main/AndroidManifest.xml."
             exit 1
           fi
 
           echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+
+      - name: Fix missing Kotlin imports
+        shell: bash
+        working-directory: ${{ steps.project.outputs.project_dir }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+
+          fixes = {
+              "app/src/main/java/com/novalink/app/MainActivity.kt": [
+                  "import androidx.compose.runtime.saveable.rememberSaveable"
+              ],
+              "app/src/main/java/com/novalink/app/ui/MapScreen.kt": [
+                  "import androidx.compose.material3.TextButton",
+                  "import androidx.compose.material3.Text"
+              ],
+          }
+
+          for filename, imports in fixes.items():
+              path = Path(filename)
+              if not path.exists():
+                  raise SystemExit(f"Missing source file: {filename}")
+
+              source = path.read_text()
+              package_line = next(
+                  (line for line in source.splitlines()
+                   if line.startswith("package ")), None
+              )
+              if package_line is None:
+                  raise SystemExit(f"Package declaration not found: {filename}")
+
+              missing = [item for item in imports if item not in source]
+              if missing:
+                  source = source.replace(
+                      package_line,
+                      package_line + "\n" + "\n".join(missing),
+                      1
+                  )
+                  path.write_text(source)
+
+              print(f"Checked imports: {filename}")
+          PY
 
       - name: Build debug APK
         id: build
@@ -183,4 +225,4 @@ jobs:
             echo "::error::NOVA LINK APK build did not succeed. See the Build diagnostics in the workflow summary."
             exit 1
           fi
-        
+          
