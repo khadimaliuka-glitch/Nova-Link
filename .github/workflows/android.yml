@@ -3,6 +3,7 @@ name: NOVA LINK Android Build
 on:
   push:
     paths:
+      - 'NOVA-LINK-ULTIMATE.zip'
       - 'NOVA-LINK-PHASE2.zip'
       - '.github/workflows/android.yml'
   workflow_dispatch:
@@ -39,13 +40,16 @@ jobs:
         run: |
           set -euo pipefail
 
-          ZIP_FILE="$GITHUB_WORKSPACE/NOVA-LINK-PHASE2.zip"
-          EXTRACT_DIR="$RUNNER_TEMP/novalink-phase2"
+          # Uses NOVA-LINK-ULTIMATE.zip if present, otherwise NOVA-LINK-PHASE2.zip
+          ZIP_FILE="$GITHUB_WORKSPACE/NOVA-LINK-ULTIMATE.zip"
+          if [ ! -f "$ZIP_FILE" ]; then ZIP_FILE="$GITHUB_WORKSPACE/NOVA-LINK-PHASE2.zip"; fi
+          EXTRACT_DIR="$RUNNER_TEMP/novalink-build"
 
           if [ ! -f "$ZIP_FILE" ]; then
-            echo "ERROR: NOVA-LINK-PHASE2.zip not found."
+            echo "ERROR: no NOVA-LINK-ULTIMATE.zip or NOVA-LINK-PHASE2.zip in the repository root."
             exit 1
           fi
+          echo "Using $ZIP_FILE"
 
           unzip -t "$ZIP_FILE"
           mkdir -p "$EXTRACT_DIR"
@@ -165,7 +169,7 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: NOVA-LINK-PHASE2-APK
+          name: NOVA-LINK-APK
           path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
