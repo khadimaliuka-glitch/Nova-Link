@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
   push:
     paths:
-      - 'NOVA-LINK-VIP-FINAL-1.zip'
+      - 'NOVA-LINK-VIP-FINAL.zip'
       - '.github/workflows/android.yml'
 
 permissions:
