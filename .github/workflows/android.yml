@@ -1,228 +1,118 @@
-name: NOVA LINK Android build
+name: NOVA LINK Android Build
 
 on:
-  workflow_dispatch:
   push:
     paths:
-      - 'NOVA-LINK-PHASE2.zip '
+      - 'NOVA-LINK-PHASE2.zip'
       - '.github/workflows/android.yml'
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
   build:
+    name: Build NOVA LINK APK
     runs-on: ubuntu-latest
     timeout-minutes: 45
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@v4
+
+      - name: Check ZIP file
+        shell: bash
+        run: |
+          set -e
+          ZIP_FILE="$GITHUB_WORKSPACE/NOVA-LINK-PHASE2.zip"
+
+          if [ ! -f "$ZIP_FILE" ]; then
+            echo "ERROR: NOVA-LINK-PHASE2.zip was not found in repository root."
+            echo "Files available in repository:"
+            ls -la "$GITHUB_WORKSPACE"
+            exit 1
+          fi
+
+          echo "ZIP file found."
+          ls -lh "$ZIP_FILE"
+          unzip -t "$ZIP_FILE"
 
       - name: Set up Java 17
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Gradle 8.9
-        uses: gradle/actions/setup-gradle@v6
-        with:
-          gradle-version: '8.9'
-
-      - name: Check Android SDK and install required packages
+      - name: Extract and locate Android project
         shell: bash
         run: |
-          set -euo pipefail
-          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
-          if [ -z "$SDK_ROOT" ] || [ ! -d "$SDK_ROOT" ]; then
-            echo "Android SDK was not found on this runner."
-            exit 1
-          fi
+          set -e
 
-          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
-          echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
+          ZIP_FILE="$GITHUB_WORKSPACE/NOVA-LINK-PHASE2.zip"
+          EXTRACT_DIR="$RUNNER_TEMP/novalink-phase2-source"
 
-          if [ ! -d "$SDK_ROOT/platforms/android-34" ] || [ ! -d "$SDK_ROOT/build-tools/34.0.0" ]; then
-            SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
-            if [ ! -x "$SDKMANAGER" ]; then
-              SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager -print -quit 2>/dev/null || true)"
-            fi
-            if [ -z "$SDKMANAGER" ] || [ ! -x "$SDKMANAGER" ]; then
-              echo "Android sdkmanager was not found."
-              exit 1
-            fi
-
-            set +o pipefail
-            yes | "$SDKMANAGER" --licenses >/dev/null
-            set -o pipefail
-            "$SDKMANAGER" --install "platforms;android-34" "build-tools;34.0.0" "platform-tools"
-          fi
-
-      - name: Extract project from ZIP
-        id: project
-        shell: bash
-        run: |
-          set -euo pipefail
-          ZIP_FILE="$GITHUB_WORKSPACE/NOVA-LINK-FRESH.zip"
-          if [ ! -f "$ZIP_FILE" ]; then
-            echo "NOVA-LINK-FRESH.zip was not found in the repository root."
-            exit 1
-          fi
-
-          EXTRACT_DIR="$RUNNER_TEMP/novalink-fresh-source"
           mkdir -p "$EXTRACT_DIR"
           unzip -q "$ZIP_FILE" -d "$EXTRACT_DIR"
 
-          SETTINGS_FILE="$(find "$EXTRACT_DIR" -type f -name settings.gradle.kts -print -quit)"
+          echo "Searching for Gradle project..."
+
+          SETTINGS_FILE="$(find "$EXTRACT_DIR" -type f \( -name settings.gradle.kts -o -name settings.gradle \) -print -quit)"
+
           if [ -z "$SETTINGS_FILE" ]; then
-            echo "settings.gradle.kts was not found inside NOVA-LINK-FRESH.zip."
+            echo "ERROR: settings.gradle or settings.gradle.kts not found inside ZIP."
+            find "$EXTRACT_DIR" -maxdepth 5 -type f | head -200
             exit 1
           fi
 
           PROJECT_DIR="$(dirname "$SETTINGS_FILE")"
-          if [ ! -f "$PROJECT_DIR/build.gradle.kts" ] || \
-             [ ! -f "$PROJECT_DIR/app/build.gradle.kts" ] || \
-             [ ! -f "$PROJECT_DIR/app/src/main/AndroidManifest.xml" ]; then
-            echo "The extracted Android project is incomplete."
+
+          if [ ! -f "$PROJECT_DIR/app/build.gradle.kts" ] && [ ! -f "$PROJECT_DIR/app/build.gradle" ]; then
+            echo "ERROR: app/build.gradle(.kts) not found."
+            echo "Detected project directory: $PROJECT_DIR"
+            find "$PROJECT_DIR" -maxdepth 4 -type f | head -200
             exit 1
           fi
 
-          echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+          if [ ! -f "$PROJECT_DIR/gradlew" ]; then
+            echo "ERROR: Gradle wrapper (gradlew) not found in project root."
+            ls -la "$PROJECT_DIR"
+            exit 1
+          fi
 
-      - name: Fix missing Kotlin imports
-        shell: bash
-        working-directory: ${{ steps.project.outputs.project_dir }}
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          from pathlib import Path
-
-          fixes = {
-              "app/src/main/java/com/novalink/app/MainActivity.kt": [
-                  "import androidx.compose.runtime.saveable.rememberSaveable"
-              ],
-              "app/src/main/java/com/novalink/app/ui/MapScreen.kt": [
-                  "import androidx.compose.material3.TextButton",
-                  "import androidx.compose.material3.Text"
-              ],
-          }
-
-          for filename, imports in fixes.items():
-              path = Path(filename)
-              if not path.exists():
-                  raise SystemExit(f"Missing source file: {filename}")
-
-              source = path.read_text()
-              package_line = next(
-                  (line for line in source.splitlines()
-                   if line.startswith("package ")), None
-              )
-              if package_line is None:
-                  raise SystemExit(f"Package declaration not found: {filename}")
-
-              missing = [item for item in imports if item not in source]
-              if missing:
-                  source = source.replace(
-                      package_line,
-                      package_line + "\n" + "\n".join(missing),
-                      1
-                  )
-                  path.write_text(source)
-
-              print(f"Checked imports: {filename}")
-          PY
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Android project found at: $PROJECT_DIR"
+          ls -la "$PROJECT_DIR"
 
       - name: Build debug APK
-        id: build
         shell: bash
-        working-directory: ${{ steps.project.outputs.project_dir }}
         run: |
-          set -euo pipefail
-          LOG_FILE="$RUNNER_TEMP/novalink-build.log"
-          set +e
-          gradle :app:assembleDebug --no-daemon --stacktrace --console=plain > "$LOG_FILE" 2>&1
-          BUILD_STATUS=$?
+          set -e
+          cd "$PROJECT_DIR"
+
+          chmod +x gradlew
+          ./gradlew --no-daemon --stacktrace :app:assembleDebug
+
+      - name: Verify APK
+        shell: bash
+        run: |
           set -e
 
-          cat "$LOG_FILE"
+          APK_FILE="$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk"
 
-          if [ "$BUILD_STATUS" -eq 0 ]; then
-            APK_PATH="$(find app/build/outputs/apk/debug -maxdepth 1 -type f -name '*.apk' -print -quit 2>/dev/null || true)"
-            if [ -z "$APK_PATH" ]; then
-              echo "Gradle returned success, but the debug APK was not found." | tee -a "$LOG_FILE"
-              BUILD_STATUS=1
-            else
-              echo "apk_path=$PWD/$APK_PATH" >> "$GITHUB_OUTPUT"
-            fi
-          fi
-
-          echo "build_exit_code=$BUILD_STATUS" >> "$GITHUB_OUTPUT"
-
-          {
-            echo "## NOVA LINK APK build diagnostics"
-            if [ "$BUILD_STATUS" -eq 0 ]; then
-              echo "**Result:** APK build succeeded."
-            else
-              echo "**Result:** APK build failed (exit code $BUILD_STATUS)."
-              echo
-              echo "### Important error lines"
-              grep -n -E 'FAILURE:|What went wrong:|Execution failed|(^| )e: |error:|Could not resolve|Could not find' "$LOG_FILE" | tail -n 80 || true
-              echo
-              echo "### Last 100 log lines"
-              tail -n 100 "$LOG_FILE"
-            fi
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Run unit tests (non-blocking for APK)
-        if: steps.build.outputs.build_exit_code == '0'
-        continue-on-error: true
-        shell: bash
-        working-directory: ${{ steps.project.outputs.project_dir }}
-        run: |
-          set +e
-          gradle :app:testDebugUnitTest --no-daemon --stacktrace --console=plain > "$RUNNER_TEMP/novalink-tests.log" 2>&1
-          TEST_STATUS=$?
-          cat "$RUNNER_TEMP/novalink-tests.log"
-          {
-            echo
-            echo "## NOVA LINK unit tests"
-            if [ "$TEST_STATUS" -eq 0 ]; then
-              echo "**Result:** Unit tests passed."
-            else
-              echo "**Result:** Unit tests failed (APK remains available)."
-              tail -n 80 "$RUNNER_TEMP/novalink-tests.log"
-            fi
-          } >> "$GITHUB_STEP_SUMMARY"
-          exit "$TEST_STATUS"
-
-      - name: Upload debug APK
-        if: steps.build.outputs.build_exit_code == '0'
-        uses: actions/upload-artifact@v7
-        with:
-          name: novalink-debug-apk
-          path: ${{ steps.build.outputs.apk_path }}
-          if-no-files-found: error
-          retention-days: 7
-
-      - name: Upload build logs
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: novalink-build-logs
-          path: ${{ runner.temp }}/novalink-*.log
-          if-no-files-found: warn
-          retention-days: 7
-
-      - name: Mark workflow failed if APK build failed
-        if: always()
-        shell: bash
-        env:
-          BUILD_EXIT_CODE: ${{ steps.build.outputs.build_exit_code }}
-        run: |
-          if [ "${BUILD_EXIT_CODE:-not-run}" != "0" ]; then
-            echo "::error::NOVA LINK APK build did not succeed. See the Build diagnostics in the workflow summary."
+          if [ ! -f "$APK_FILE" ]; then
+            echo "ERROR: APK was not generated."
+            find "$PROJECT_DIR/app/build/outputs" -type f 2>/dev/null || true
             exit 1
           fi
+
+          echo "APK successfully generated:"
+          ls -lh "$APK_FILE"
+
+      - name: Upload NOVA LINK APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: NOVA-LINK-PHASE2-APK
+          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
           
