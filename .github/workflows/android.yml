@@ -26,6 +26,9 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
       - name: Check and extract ZIP
         shell: bash
         run: |
@@ -67,79 +70,92 @@ jobs:
           set -euo pipefail
           cd "$PROJECT_DIR"
 
-          if [ -f "./gradlew" ]; then
+          if [ -f "./gradlew" ] && [ -f "./gradle/wrapper/gradle-wrapper.jar" ]; then
             chmod +x ./gradlew
             echo "Existing Gradle wrapper found."
             exit 0
           fi
 
-          echo "Gradle wrapper script missing. Checking wrapper properties..."
-
           WRAPPER_PROPERTIES="$PROJECT_DIR/gradle/wrapper/gradle-wrapper.properties"
-
-          if [ ! -f "$WRAPPER_PROPERTIES" ]; then
-            echo "ERROR: gradle-wrapper.properties is missing."
-            exit 1
+          VERSION=""
+          if [ -f "$WRAPPER_PROPERTIES" ]; then
+            DISTRIBUTION_URL="$(grep '^distributionUrl=' "$WRAPPER_PROPERTIES" | cut -d= -f2- | sed 's/\\:/:/g')"
+            VERSION="$(echo "$DISTRIBUTION_URL" | sed -n 's/.*gradle-\([0-9][0-9.]*\)-.*/\1/p')"
           fi
+          VERSION="${VERSION:-8.9}"
 
-          DISTRIBUTION_URL="$(grep '^distributionUrl=' "$WRAPPER_PROPERTIES" | cut -d= -f2- | sed 's/\\:/:/g')"
-
-          if [ -z "$DISTRIBUTION_URL" ]; then
-            echo "ERROR: Gradle distribution URL missing."
-            exit 1
-          fi
-
-          echo "Gradle distribution: $DISTRIBUTION_URL"
-
-          VERSION="$(echo "$DISTRIBUTION_URL" | sed -n 's/.*gradle-\([0-9][0-9.]*\)-.*/\1/p')"
-
-          if [ -z "$VERSION" ]; then
-            echo "ERROR: Could not determine Gradle version."
-            exit 1
-          fi
-
-          echo "Installing Gradle $VERSION..."
-
+          echo "Installing Gradle $VERSION to generate the wrapper..."
           curl -fL "https://services.gradle.org/distributions/gradle-${VERSION}-bin.zip" -o "$RUNNER_TEMP/gradle.zip"
           mkdir -p "$RUNNER_TEMP/gradle-dist"
           unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP/gradle-dist"
 
-          GRADLE_BIN="$RUNNER_TEMP/gradle-dist/gradle-${VERSION}/bin/gradle"
-
-          if [ ! -x "$GRADLE_BIN" ]; then
-            echo "ERROR: Gradle executable not found."
-            exit 1
-          fi
-
-          "$GRADLE_BIN" wrapper --gradle-version "$VERSION" --distribution-type bin
-
+          "$RUNNER_TEMP/gradle-dist/gradle-${VERSION}/bin/gradle" wrapper --gradle-version "$VERSION" --distribution-type bin
           chmod +x ./gradlew
           echo "Gradle wrapper recovered."
+
+      # Unit tests never block the APK: results are reported, and the build continues.
+      - name: Run unit tests
+        id: tests
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$PROJECT_DIR"
+          ./gradlew --no-daemon --console=plain :app:testDebugUnitTest 2>&1 | tee "$RUNNER_TEMP/test.log"
 
       - name: Build NOVA LINK APK
         shell: bash
         run: |
           set -euo pipefail
           cd "$PROJECT_DIR"
-
           echo "Starting Android build..."
-          ./gradlew --no-daemon --stacktrace :app:assembleDebug
+          ./gradlew --no-daemon --console=plain --stacktrace :app:assembleDebug 2>&1 | tee "$RUNNER_TEMP/build.log"
 
       - name: Verify APK
         shell: bash
         run: |
           set -euo pipefail
-
           APK="$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk"
-
           if [ ! -f "$APK" ]; then
             echo "ERROR: APK not generated."
             find "$PROJECT_DIR" -type f -name '*.apk'
             exit 1
           fi
-
           echo "APK generated:"
           ls -lh "$APK"
+
+      # Always runs: puts the REAL errors (not the stack trace tail) at the top of the run page.
+      - name: Summarise errors and tests
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "## Build report"
+            echo "### Kotlin / compile errors"
+            echo '```'
+            grep -hE "^e: " "$RUNNER_TEMP/build.log" "$RUNNER_TEMP/test.log" 2>/dev/null | sort -u | head -60 || true
+            echo '```'
+            echo "### Gradle: what went wrong"
+            echo '```'
+            grep -hE -A8 "What went wrong" "$RUNNER_TEMP/build.log" "$RUNNER_TEMP/test.log" 2>/dev/null | head -50 || true
+            echo '```'
+            echo "### Failed tests"
+            echo '```'
+            grep -hE "FAILED|tests completed" "$RUNNER_TEMP/test.log" 2>/dev/null | head -30 || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: NOVA-LINK-logs
+          path: |
+            ${{ runner.temp }}/build.log
+            ${{ runner.temp }}/test.log
+            ${{ env.PROJECT_DIR }}/app/build/reports/tests/
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
@@ -148,4 +164,3 @@ jobs:
           path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
-          
