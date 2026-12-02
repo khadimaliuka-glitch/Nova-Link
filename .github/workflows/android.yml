@@ -3,7 +3,7 @@ name: NOVA LINK Android Build
 on:
   push:
     paths:
-      - 'NOVA-LINK-ULTIMATE.zip'
+      - 'NOVA-LINK-VIP-FINAL.zip'
       - 'NOVA-LINK-PHASE2.zip'
       - '.github/workflows/android.yml'
   workflow_dispatch:
