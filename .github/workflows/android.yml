@@ -26,8 +26,13 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      # The GitHub runner already has the Android SDK. Only accept its licences (never fails the build).
+      - name: Accept Android SDK licences
+        shell: bash
+        run: |
+          SDKM="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+          if [ -x "$SDKM" ]; then yes | "$SDKM" --licenses >/dev/null 2>&1 || true; fi
+          echo "ANDROID_HOME=${ANDROID_HOME:-unset}"
 
       - name: Check and extract ZIP
         shell: bash
