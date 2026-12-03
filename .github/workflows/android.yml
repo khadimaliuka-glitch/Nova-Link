@@ -25,12 +25,10 @@ jobs:
 
           if [ ! -f "$ZIP_NAME" ]; then
             echo "ERROR: $ZIP_NAME not found in repository root."
-            echo "Files available in repository root:"
             ls -lah
             exit 1
           fi
 
-          echo "Found exact ZIP: $ZIP_NAME"
           unzip -t "$ZIP_NAME"
 
       - name: Extract Android project
@@ -38,22 +36,20 @@ jobs:
           mkdir -p novalink-project
           unzip -q "NOVA-LINK-VIP-FINAL-3.zip" -d novalink-project
 
-          echo "Extracted project contents:"
-          find novalink-project -maxdepth 3 -type f | head -200
-
       - name: Locate Gradle project
         id: project
         run: |
-          GRADLE_FILE=$(find novalink-project -name settings.gradle -o -name settings.gradle.kts | head -1)
+          GRADLE_FILE=$(find novalink-project \( -name settings.gradle -o -name settings.gradle.kts \) -type f | head -1)
 
           if [ -z "$GRADLE_FILE" ]; then
-            echo "ERROR: settings.gradle or settings.gradle.kts not found."
+            echo "ERROR: Gradle settings file not found."
+            find novalink-project -maxdepth 4 -type f | head -200
             exit 1
           fi
 
           PROJECT_DIR=$(dirname "$GRADLE_FILE")
           echo "dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
-          echo "Gradle project found at: $PROJECT_DIR"
+          echo "Project found: $PROJECT_DIR"
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -62,7 +58,9 @@ jobs:
           java-version: '17'
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools'
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -71,7 +69,11 @@ jobs:
         working-directory: ${{ steps.project.outputs.dir }}
         run: |
           if [ ! -f gradlew ]; then
-            echo "Gradle wrapper missing. Creating wrapper."
+            echo "Gradle wrapper missing."
+            if [ -f gradle/wrapper/gradle-wrapper.properties ]; then
+              echo "Wrapper properties found, but gradlew is missing."
+              exit 1
+            fi
             gradle wrapper --gradle-version 8.7
           fi
           chmod +x gradlew
@@ -90,15 +92,15 @@ jobs:
           DEBUG_APK=$(find . -path "*/build/outputs/apk/debug/*.apk" -type f | head -1)
           RELEASE_APK=$(find . -path "*/build/outputs/apk/release/*.apk" -type f | head -1)
 
-          if [ -z "$DEBUG_APK" ] || [ ! -s "$DEBUG_APK" ]; then
+          test -n "$DEBUG_APK" && test -s "$DEBUG_APK" || {
             echo "ERROR: Debug APK missing or empty."
             exit 1
-          fi
+          }
 
-          if [ -z "$RELEASE_APK" ] || [ ! -s "$RELEASE_APK" ]; then
+          test -n "$RELEASE_APK" && test -s "$RELEASE_APK" || {
             echo "ERROR: Release APK missing or empty."
             exit 1
-          fi
+          }
 
           echo "Debug APK: $DEBUG_APK"
           echo "Release APK: $RELEASE_APK"
