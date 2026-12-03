@@ -1,117 +1,183 @@
-name: NOVA LINK Android Build
+name: Android build
 
 on:
   push:
-    branches:
-      - main
+    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
 
+env:
+  PROJECT_ZIP: NOVA-LINK-VIP-FINAL-3.zip
+  # Android Gradle Plugin 8.5.2 needs Gradle >= 8.7 and JDK 17; Kotlin 1.9.24 / KSP 1.9.24 work with Gradle 8.9.
+  GRADLE_VERSION: "8.9"
+
 jobs:
   build:
-    name: Build NOVA LINK APK
     runs-on: ubuntu-latest
-    timeout-minutes: 45
-
+    timeout-minutes: 60
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - name: Verify NOVA LINK ZIP
-        run: |
-          ZIP_NAME="NOVA-LINK-VIP-FINAL-3.zip"
-
-          if [ ! -f "$ZIP_NAME" ]; then
-            echo "ERROR: $ZIP_NAME not found in repository root."
-            ls -lah
-            exit 1
-          fi
-
-          unzip -t "$ZIP_NAME"
-
-      - name: Extract Android project
-        run: |
-          mkdir -p novalink-project
-          unzip -q "NOVA-LINK-VIP-FINAL-3.zip" -d novalink-project
-
-      - name: Locate Gradle project
-        id: project
-        run: |
-          GRADLE_FILE=$(find novalink-project \( -name settings.gradle -o -name settings.gradle.kts \) -type f | head -1)
-
-          if [ -z "$GRADLE_FILE" ]; then
-            echo "ERROR: Gradle settings file not found."
-            find novalink-project -maxdepth 4 -type f | head -200
-            exit 1
-          fi
-
-          PROJECT_DIR=$(dirname "$GRADLE_FILE")
-          echo "dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
-          echo "Project found: $PROJECT_DIR"
-
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: "17"
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v4
+        uses: android-actions/setup-android@v3
         with:
-          packages: 'platform-tools'
+          packages: "platform-tools platforms;android-34 build-tools;34.0.0"
 
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+      - name: Install Gradle (used only to generate a missing wrapper)
+        uses: gradle/actions/setup-gradle@v5
+        with:
+          gradle-version: ${{ env.GRADLE_VERSION }}
 
-      - name: Prepare Gradle wrapper
-        working-directory: ${{ steps.project.outputs.dir }}
+      - name: Locate the Gradle project root
+        id: proj
+        shell: bash
         run: |
-          if [ ! -f gradlew ]; then
-            echo "Gradle wrapper missing."
-            if [ -f gradle/wrapper/gradle-wrapper.properties ]; then
-              echo "Wrapper properties found, but gradlew is missing."
-              exit 1
-            fi
-            gradle wrapper --gradle-version 8.7
+          set -euo pipefail
+          # Shallowest settings.gradle(.kts), ignoring build output and hidden dirs.
+          find_root() {
+            local base="$1" f
+            f=$(find "$base" -maxdepth 4 -type f \( -name settings.gradle.kts -o -name settings.gradle \) \
+                  -not -path '*/build/*' -not -path '*/.gradle/*' -not -path '*/.git/*' \
+                | awk -F/ '{print NF" "$0}' | sort -n | head -n 1 | cut -d' ' -f2-)
+            [ -n "$f" ] && dirname "$f"
+          }
+          src="$GITHUB_WORKSPACE"
+          zip=$(find "$GITHUB_WORKSPACE" -maxdepth 3 -type f -name "$PROJECT_ZIP" -not -path '*/.git/*' | head -n 1 || true)
+          if [ -n "$zip" ]; then
+            echo "Found $zip"
+            unzip -tq "$zip"
+            src="$RUNNER_TEMP/novalink-src"
+            rm -rf "$src"; mkdir -p "$src"
+            unzip -q "$zip" -d "$src"
+          else
+            echo "$PROJECT_ZIP not found; using the checked-out tree."
+          fi
+          if ! root=$(find_root "$src"); then
+            echo "::error::No settings.gradle(.kts) found under $src"
+            find "$src" -maxdepth 4 -not -path '*/.git/*' | head -n 100
+            exit 1
+          fi
+          test -f "$root/app/build.gradle.kts" || test -f "$root/app/build.gradle" \
+            || { echo "::error::$root has no app module"; ls -la "$root"; exit 1; }
+          echo "Gradle project root: $root"
+          echo "dir=$root" >> "$GITHUB_OUTPUT"
+
+      - name: Ensure a valid Gradle wrapper
+        shell: bash
+        working-directory: ${{ steps.proj.outputs.dir }}
+        run: |
+          set -euo pipefail
+          if [ -f gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ] && [ -f gradle/wrapper/gradle-wrapper.properties ]; then
+            echo "Wrapper already complete."
+          else
+            echo "Wrapper incomplete (gradlew: $([ -f gradlew ] && echo yes || echo no), jar: $([ -f gradle/wrapper/gradle-wrapper.jar ] && echo yes || echo no)). Generating with Gradle $GRADLE_VERSION."
+            gradle wrapper --gradle-version "$GRADLE_VERSION" --distribution-type bin --no-daemon
           fi
           chmod +x gradlew
+          test -s gradle/wrapper/gradle-wrapper.jar
+          test -f gradlew.bat
+          cat gradle/wrapper/gradle-wrapper.properties
+          ./gradlew --version
 
-      - name: Build Debug APK
-        working-directory: ${{ steps.project.outputs.dir }}
-        run: ./gradlew assembleDebug --stacktrace
-
-      - name: Build Release APK
-        working-directory: ${{ steps.project.outputs.dir }}
-        run: ./gradlew assembleRelease --stacktrace
-
-      - name: Verify APK files
-        working-directory: ${{ steps.project.outputs.dir }}
+      - name: Optional release signing (only if secrets exist)
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.NOVA_KEYSTORE_BASE64 }}
         run: |
-          DEBUG_APK=$(find . -path "*/build/outputs/apk/debug/*.apk" -type f | head -1)
-          RELEASE_APK=$(find . -path "*/build/outputs/apk/release/*.apk" -type f | head -1)
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "NOVA_KEYSTORE_PATH=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+            echo "Release keystore found."
+          else
+            echo "No keystore secret: release APK is signed with the debug key (test use only)."
+          fi
 
-          test -n "$DEBUG_APK" && test -s "$DEBUG_APK" || {
-            echo "ERROR: Debug APK missing or empty."
-            exit 1
-          }
+      - name: Build debug APK
+        shell: bash
+        working-directory: ${{ steps.proj.outputs.dir }}
+        run: |
+          set -o pipefail
+          ./gradlew --no-daemon --stacktrace :app:assembleDebug 2>&1 | tee "$GITHUB_WORKSPACE/build-debug.log"
 
-          test -n "$RELEASE_APK" && test -s "$RELEASE_APK" || {
-            echo "ERROR: Release APK missing or empty."
-            exit 1
-          }
+      - name: Build release APK
+        shell: bash
+        working-directory: ${{ steps.proj.outputs.dir }}
+        env:
+          NOVA_KEYSTORE_PASSWORD: ${{ secrets.NOVA_KEYSTORE_PASSWORD }}
+          NOVA_KEY_ALIAS: ${{ secrets.NOVA_KEY_ALIAS }}
+          NOVA_KEY_PASSWORD: ${{ secrets.NOVA_KEY_PASSWORD }}
+        run: |
+          set -o pipefail
+          ./gradlew --no-daemon --stacktrace :app:assembleRelease 2>&1 | tee "$GITHUB_WORKSPACE/build-release.log"
 
-          echo "Debug APK: $DEBUG_APK"
-          echo "Release APK: $RELEASE_APK"
+      - name: Verify APKs exist and are non-empty
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="${{ steps.proj.outputs.dir }}"
+          mkdir -p "$GITHUB_WORKSPACE/apk-out"
+          for v in debug release; do
+            f=$(find "$dir/app/build/outputs/apk/$v" -maxdepth 1 -name '*.apk' 2>/dev/null | head -n 1 || true)
+            if [ -z "$f" ] || [ ! -s "$f" ]; then
+              echo "::error::$v APK missing or empty"
+              find "$dir/app/build/outputs" -type f | head -n 50 || true
+              exit 1
+            fi
+            cp "$f" "$GITHUB_WORKSPACE/apk-out/novalink-$v.apk"
+            echo "$v APK OK: $f ($(stat -c %s "$f") bytes)"
+          done
 
-      - name: Upload NOVA LINK APKs
-        uses: actions/upload-artifact@v4
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v5
         with:
-          name: NOVA-LINK-APKs
-          path: |
-            ${{ steps.project.outputs.dir }}/**/build/outputs/apk/debug/*.apk
-            ${{ steps.project.outputs.dir }}/**/build/outputs/apk/release/*.apk
+          name: novalink-debug-apk
+          path: apk-out/novalink-debug.apk
           if-no-files-found: error
-          retention-days: 14
-          
+
+      - name: Upload release APK
+        uses: actions/upload-artifact@v5
+        with:
+          name: novalink-release-apk
+          path: apk-out/novalink-release.apk
+          if-no-files-found: error
+
+      # Tests run after the APKs are secured so a failing test cannot hide a good build.
+      - name: Unit tests
+        continue-on-error: true
+        shell: bash
+        working-directory: ${{ steps.proj.outputs.dir }}
+        run: |
+          set -o pipefail
+          ./gradlew --no-daemon --stacktrace :app:testDebugUnitTest 2>&1 | tee "$GITHUB_WORKSPACE/build-test.log"
+
+      - name: Failure diagnostics
+        if: failure()
+        shell: bash
+        run: |
+          {
+            echo "## Build failed"
+            echo '```'
+            grep -hE "^e: |error:|FAILED|What went wrong" -A3 "$GITHUB_WORKSPACE"/build-*.log 2>/dev/null | head -n 120 || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          java -version 2>&1 || true
+          echo "ANDROID_HOME=${ANDROID_HOME:-unset}"
+          ls "${ANDROID_HOME:-/nonexistent}" 2>&1 || true
+          find "${{ steps.proj.outputs.dir }}" -maxdepth 2 -not -path '*/build/*' | head -n 60 || true
+
+      - name: Upload build logs and reports
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: build-logs
+          path: |
+            build-*.log
+            ${{ steps.proj.outputs.dir }}/app/build/reports/**
+          if-no-files-found: ignore
