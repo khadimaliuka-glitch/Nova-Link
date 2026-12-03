@@ -4,11 +4,6 @@ on:
   push:
     branches:
       - main
-      - master
-  pull_request:
-    branches:
-      - main
-      - master
   workflow_dispatch:
 
 permissions:
@@ -18,209 +13,154 @@ jobs:
   build:
     name: Build NOVA LINK APK
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 45
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v6
+      # 1. Checkout repository
+      - name: Checkout Repository
+        uses: actions/checkout@v4
 
+      # 2. Setup Java
       - name: Setup Java 17
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
+      # 3. Setup Android SDK
+      # IMPORTANT: packages must stay on ONE line
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
         with:
-          packages: |
-            platform-tools
-            platforms;android-34
-            build-tools;34.0.0
+          packages: 'platform-tools platforms;android-34 build-tools;34.0.0'
           accept-android-sdk-licenses: true
 
+      # 4. Setup Gradle
       - name: Setup Gradle 8.9
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
-      - name: Locate and extract NOVA LINK ZIP
-        id: locate
+      # 5. Find and extract project ZIP
+      - name: Extract NOVA LINK Project
         shell: bash
         run: |
-          set -euo pipefail
-
-          ZIP_NAME="NOVA-LINK-COMPLETE-UPGRADEDED.zip"
+          set -e
 
           ZIP_FILE="$(find "$GITHUB_WORKSPACE" \
             -type f \
-            -name "$ZIP_NAME" \
+            -name 'NOVA-LINK-COMPLETE-UPGRADEDED.zip' \
             -print -quit)"
 
           if [ -z "$ZIP_FILE" ]; then
-            echo "::error::Exact ZIP not found: $ZIP_NAME"
-            echo "Files in repository:"
-            find "$GITHUB_WORKSPACE" -maxdepth 4 -type f | head -n 100
+            echo "ERROR: NOVA-LINK-COMPLETE-UPGRADEDED.zip not found!"
+            echo "Available ZIP files:"
+            find "$GITHUB_WORKSPACE" -type f -name '*.zip'
             exit 1
           fi
 
-          echo "Found ZIP: $ZIP_FILE"
+          echo "Found project ZIP: $ZIP_FILE"
 
           EXTRACT_DIR="$RUNNER_TEMP/NOVA-LINK-EXTRACTED"
-          rm -rf "$EXTRACT_DIR"
           mkdir -p "$EXTRACT_DIR"
 
           unzip -q "$ZIP_FILE" -d "$EXTRACT_DIR"
 
-          APP_GRADLE="$(find "$EXTRACT_DIR" \
-            -type f \
-            \( -path '*/app/build.gradle.kts' -o -path '*/app/build.gradle' \) \
-            -not -path '*/.gradle/*' \
+          APP_GRADLE_FILE="$(find "$EXTRACT_DIR" -type f \
+            \( -path '*/app/build.gradle.kts' \
+            -o -path '*/app/build.gradle' \) \
             -print -quit)"
 
-          if [ -z "$APP_GRADLE" ]; then
-            echo "::error::Android app Gradle file not found in ZIP."
-            find "$EXTRACT_DIR" -maxdepth 5 -type f | head -n 150
+          if [ -z "$APP_GRADLE_FILE" ]; then
+            echo "ERROR: app/build.gradle(.kts) not found!"
+            find "$EXTRACT_DIR" -maxdepth 4 -type f
             exit 1
           fi
 
-          APP_DIR="$(dirname "$APP_GRADLE")"
-          PROJECT_DIR="$(dirname "$APP_DIR")"
+          PROJECT_DIR="$(dirname "$(dirname "$APP_GRADLE_FILE")")"
 
           if [ ! -f "$PROJECT_DIR/settings.gradle.kts" ] && \
              [ ! -f "$PROJECT_DIR/settings.gradle" ]; then
-            echo "::error::Gradle settings file not found beside app module."
+            echo "ERROR: Gradle settings file not found in $PROJECT_DIR"
             exit 1
           fi
 
-          echo "Project root: $PROJECT_DIR"
-          echo "App module: $APP_DIR"
-          echo "dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+          echo "Project directory: $PROJECT_DIR"
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
-      - name: Verify Android project
+      # 6. Verify project files
+      - name: Verify NOVA LINK Project
         shell: bash
-        env:
-          PROJECT_DIR: ${{ steps.locate.outputs.dir }}
         run: |
-          set -euo pipefail
-          cd "$PROJECT_DIR"
-
-          test -f settings.gradle.kts || test -f settings.gradle
-          test -f app/build.gradle.kts || test -f app/build.gradle
-
-          echo "NOVA LINK Android project detected."
-          echo "Project files:"
-          ls -la
-          ls -la app
-
-      - name: Build Debug APK
-        shell: bash
-        env:
-          PROJECT_DIR: ${{ steps.locate.outputs.dir }}
-        run: |
-          set -o pipefail
-          cd "$PROJECT_DIR"
-
+          set -e
+          echo "Project: $PROJECT_DIR"
+          echo "App Gradle file:"
+          ls -l "$PROJECT_DIR/app/"
+          echo "Gradle version:"
           gradle --version
 
-          gradle --no-daemon --stacktrace \
-            :app:assembleDebug \
-            2>&1 | tee "$GITHUB_WORKSPACE/build-debug.log"
+      # 7. Build Debug APK
+      - name: Build Debug APK
+        run: |
+          gradle \
+            --no-daemon \
+            --stacktrace \
+            -p "$PROJECT_DIR" \
+            :app:assembleDebug
 
+      # 8. Run Unit Tests
       - name: Run Unit Tests
-        shell: bash
-        env:
-          PROJECT_DIR: ${{ steps.locate.outputs.dir }}
         run: |
-          set -o pipefail
-          cd "$PROJECT_DIR"
+          gradle \
+            --no-daemon \
+            --stacktrace \
+            -p "$PROJECT_DIR" \
+            :app:testDebugUnitTest
 
-          gradle --no-daemon --stacktrace \
-            :app:testDebugUnitTest \
-            2>&1 | tee "$GITHUB_WORKSPACE/build-test.log"
-
+      # 9. Build Release APK
       - name: Build Release APK
-        shell: bash
-        env:
-          PROJECT_DIR: ${{ steps.locate.outputs.dir }}
         run: |
-          set -o pipefail
-          cd "$PROJECT_DIR"
+          gradle \
+            --no-daemon \
+            --stacktrace \
+            -p "$PROJECT_DIR" \
+            :app:assembleRelease
 
-          gradle --no-daemon --stacktrace \
-            :app:assembleRelease \
-            2>&1 | tee "$GITHUB_WORKSPACE/build-release.log"
-
-      - name: Collect APKs and reports
-        if: always() && steps.locate.outcome == 'success'
+      # 10. Collect APK files
+      - name: Collect APK Files
+        if: success()
         shell: bash
-        env:
-          PROJECT_DIR: ${{ steps.locate.outputs.dir }}
         run: |
-          set -euo pipefail
+          set -e
 
           mkdir -p "$GITHUB_WORKSPACE/apk-out"
-          mkdir -p "$GITHUB_WORKSPACE/test-reports"
 
-          if [ -d "$PROJECT_DIR/app/build/outputs/apk" ]; then
-            find "$PROJECT_DIR/app/build/outputs/apk" \
-              -type f -name '*.apk' \
-              -exec cp -t "$GITHUB_WORKSPACE/apk-out" {} +
-          fi
+          find "$PROJECT_DIR/app/build/outputs/apk" \
+            -type f \
+            -name '*.apk' \
+            -exec cp {} "$GITHUB_WORKSPACE/apk-out/" \;
 
-          if [ -d "$PROJECT_DIR/app/build/reports" ]; then
-            cp -a "$PROJECT_DIR/app/build/reports/." \
-              "$GITHUB_WORKSPACE/test-reports/" || true
-          fi
+          echo "Generated APK files:"
+          ls -lh "$GITHUB_WORKSPACE/apk-out/"
 
-          echo "Collected APK files:"
-          find "$GITHUB_WORKSPACE/apk-out" -type f -name '*.apk' -print
-
-      - name: Build failure summary
-        if: failure()
-        shell: bash
-        run: |
-          {
-            echo "## NOVA LINK Build Failed"
-            echo ""
-            echo "### Compiler and Gradle errors"
-            echo '```text'
-
-            grep -hE \
-              '(^e: |error:|FAILED|What went wrong|Caused by:)' \
-              "$GITHUB_WORKSPACE"/build-*.log \
-              2>/dev/null | head -n 200 || true
-
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Upload Debug APK
-        if: always()
-        uses: actions/upload-artifact@v6
-        with:
-          name: NOVA-LINK-DEBUG-APK
-          path: apk-out/*debug*.apk
-          if-no-files-found: warn
-          retention-days: 14
-
-      - name: Upload Release APK
+      # 11. Upload Debug and Release APKs
+      - name: Upload NOVA LINK APKs
         if: success()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v4
         with:
-          name: NOVA-LINK-RELEASE-APK
-          path: apk-out/*release*.apk
-          if-no-files-found: warn
+          name: NOVA-LINK-APKs
+          path: apk-out/*.apk
+          if-no-files-found: error
           retention-days: 14
 
-      - name: Upload Build Logs
+      # 12. Upload build reports even after failure
+      - name: Upload Build Reports
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v4
         with:
-          name: NOVA-LINK-BUILD-REPORTS
+          name: NOVA-LINK-Build-Reports
           path: |
-            build-debug.log
-            build-test.log
-            build-release.log
-            test-reports/**
+            ${{ runner.temp }}/NOVA-LINK-EXTRACTED/**/build/reports/**
+            ${{ runner.temp }}/NOVA-LINK-EXTRACTED/**/build/test-results/**
           if-no-files-found: ignore
           retention-days: 14
