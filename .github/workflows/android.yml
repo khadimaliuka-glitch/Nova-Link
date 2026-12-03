@@ -56,7 +56,7 @@ jobs:
             -print -quit)"
 
           if [ -z "$ZIP_FILE" ]; then
-            echo "::error::NOVA-LINK-COMPLETE-UPGRADED.zip not found."
+            echo "::error::NOVA-LINK-COMPLETE-UPGRADEDED.zip not found."
             exit 1
           fi
 
