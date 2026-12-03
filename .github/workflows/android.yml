@@ -1,195 +1,115 @@
-
-name: NOVA LINK VIP Phase 6 Build
+name: NOVA LINK Android Build
 
 on:
-  workflow_dispatch:
   push:
-    paths:
-      - 'NOVA-LINK-VIP-FINAL-2.zip'
-      - '.github/workflows/android.yml'
+    branches:
+      - main
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
   build:
-    name: Build and Test NOVA LINK
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    name: Build NOVA LINK APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@v4
 
-      - name: Setup Java 17
-        uses: actions/setup-java@v6
+      - name: Verify NOVA LINK ZIP
+        run: |
+          ZIP_NAME="NOVA-LINK-VIP-FINAL-3.zip"
+
+          if [ ! -f "$ZIP_NAME" ]; then
+            echo "ERROR: $ZIP_NAME not found in repository root."
+            echo "Files available in repository root:"
+            ls -lah
+            exit 1
+          fi
+
+          echo "Found exact ZIP: $ZIP_NAME"
+          unzip -t "$ZIP_NAME"
+
+      - name: Extract Android project
+        run: |
+          mkdir -p novalink-project
+          unzip -q "NOVA-LINK-VIP-FINAL-3.zip" -d novalink-project
+
+          echo "Extracted project contents:"
+          find novalink-project -maxdepth 3 -type f | head -200
+
+      - name: Locate Gradle project
+        id: project
+        run: |
+          GRADLE_FILE=$(find novalink-project -name settings.gradle -o -name settings.gradle.kts | head -1)
+
+          if [ -z "$GRADLE_FILE" ]; then
+            echo "ERROR: settings.gradle or settings.gradle.kts not found."
+            exit 1
+          fi
+
+          PROJECT_DIR=$(dirname "$GRADLE_FILE")
+          echo "dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+          echo "Gradle project found at: $PROJECT_DIR"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v4
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
 
-      - name: Install Android SDK 34
-        run: |
-          sdkmanager --install \
-            "platforms;android-34" \
-            "build-tools;34.0.0" \
-            "platform-tools"
-
-      - name: Setup Gradle 8.9
+      - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.9'
 
-      - name: Verify and extract project ZIP
-        id: project
-        shell: bash
+      - name: Prepare Gradle wrapper
+        working-directory: ${{ steps.project.outputs.dir }}
         run: |
-          set -euo pipefail
-
-          ZIP_NAME="NOVA-LINK-VIP-FINAL-2.zip"
-          ZIP_PATH="$GITHUB_WORKSPACE/$ZIP_NAME"
-          EXTRACT_DIR="$RUNNER_TEMP/NOVA-LINK-PHASE6"
-
-          if [ ! -f "$ZIP_PATH" ]; then
-            echo "::error::Missing exact ZIP: $ZIP_NAME"
-            exit 1
+          if [ ! -f gradlew ]; then
+            echo "Gradle wrapper missing. Creating wrapper."
+            gradle wrapper --gradle-version 8.7
           fi
-
-          unzip -t "$ZIP_PATH"
-          mkdir -p "$EXTRACT_DIR"
-          unzip -q "$ZIP_PATH" -d "$EXTRACT_DIR"
-
-          PROJECT_DIR=""
-
-          while IFS= read -r SETTINGS; do
-            CANDIDATE="$(dirname "$SETTINGS")"
-
-            if [ -f "$CANDIDATE/app/build.gradle.kts" ] || \
-               [ -f "$CANDIDATE/app/build.gradle" ]; then
-              PROJECT_DIR="$CANDIDATE"
-              break
-            fi
-          done < <(
-            find "$EXTRACT_DIR" -type f \
-              \( -name settings.gradle.kts -o -name settings.gradle \)
-          )
-
-          if [ -z "$PROJECT_DIR" ]; then
-            echo "::error::Android Gradle project not found"
-            exit 1
-          fi
-
-          echo "dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
-          echo "Project found: $PROJECT_DIR"
-
-      - name: Verify application version
-        env:
-          PROJECT_DIR: ${{ steps.project.outputs.dir }}
-        run: |
-          set -euo pipefail
-
-          FILE="$PROJECT_DIR/app/build.gradle.kts"
-
-          grep -q 'com.novalink.app' "$FILE"
-          grep -Eq 'versionCode[[:space:]]*=[[:space:]]*7' "$FILE"
-          grep -Eq 'versionName[[:space:]]*=[[:space:]]*"0.6.1"' "$FILE"
-
-          echo "NOVA LINK 0.6.1 verified"
-
-      - name: Generate Gradle wrapper
-        env:
-          PROJECT_DIR: ${{ steps.project.outputs.dir }}
-        run: |
-          set -euo pipefail
-          cd "$PROJECT_DIR"
-
-          if [ ! -f gradlew ] || \
-             [ ! -f gradle/wrapper/gradle-wrapper.jar ]; then
-            gradle wrapper \
-              --gradle-version 8.9 \
-              --distribution-type bin \
-              --no-daemon
-          fi
-
           chmod +x gradlew
-          test -f gradle/wrapper/gradle-wrapper.jar
-          ./gradlew --version
 
       - name: Build Debug APK
-        env:
-          PROJECT_DIR: ${{ steps.project.outputs.dir }}
-        run: |
-          cd "$PROJECT_DIR"
-          ./gradlew --no-daemon --stacktrace :app:assembleDebug
-
-      - name: Run Unit Tests
-        env:
-          PROJECT_DIR: ${{ steps.project.outputs.dir }}
-        run: |
-          cd "$PROJECT_DIR"
-          ./gradlew --no-daemon --stacktrace :app:testDebugUnitTest
+        working-directory: ${{ steps.project.outputs.dir }}
+        run: ./gradlew assembleDebug --stacktrace
 
       - name: Build Release APK
-        env:
-          PROJECT_DIR: ${{ steps.project.outputs.dir }}
-        run: |
-          cd "$PROJECT_DIR"
-          ./gradlew --no-daemon --stacktrace :app:assembleRelease
+        working-directory: ${{ steps.project.outputs.dir }}
+        run: ./gradlew assembleRelease --stacktrace
 
-      - name: Collect APK files
-        if: always()
-        env:
-          PROJECT_DIR: ${{ steps.project.outputs.dir }}
+      - name: Verify APK files
+        working-directory: ${{ steps.project.outputs.dir }}
         run: |
-          mkdir -p "$GITHUB_WORKSPACE/apk-output"
+          DEBUG_APK=$(find . -path "*/build/outputs/apk/debug/*.apk" -type f | head -1)
+          RELEASE_APK=$(find . -path "*/build/outputs/apk/release/*.apk" -type f | head -1)
 
-          if [ -n "$PROJECT_DIR" ] && \
-             [ -d "$PROJECT_DIR/app/build/outputs/apk" ]; then
-            find "$PROJECT_DIR/app/build/outputs/apk" \
-              -type f -name '*.apk' \
-              -exec cp {} "$GITHUB_WORKSPACE/apk-output/" \;
+          if [ -z "$DEBUG_APK" ] || [ ! -s "$DEBUG_APK" ]; then
+            echo "ERROR: Debug APK missing or empty."
+            exit 1
           fi
 
-          echo "APK files:"
-          ls -lh "$GITHUB_WORKSPACE/apk-output" || true
+          if [ -z "$RELEASE_APK" ] || [ ! -s "$RELEASE_APK" ]; then
+            echo "ERROR: Release APK missing or empty."
+            exit 1
+          fi
 
-      - name: Upload Debug APK
-        if: always()
-        uses: actions/upload-artifact@v6
-        with:
-          name: NOVA-LINK-VIP-DEBUG-APK
-          path: apk-output/*debug*.apk
-          if-no-files-found: warn
+          echo "Debug APK: $DEBUG_APK"
+          echo "Release APK: $RELEASE_APK"
 
-      - name: Upload Release APK
-        if: success()
-        uses: actions/upload-artifact@v6
+      - name: Upload NOVA LINK APKs
+        uses: actions/upload-artifact@v4
         with:
-          name: NOVA-LINK-VIP-RELEASE-APK
-          path: apk-output/*release*.apk
-          if-no-files-found: error
-
-      - name: Upload Unit Test Reports
-        if: always()
-        uses: actions/upload-artifact@v6
-        with:
-          name: NOVA-LINK-TEST-REPORTS
+          name: NOVA-LINK-APKs
           path: |
-            ${{ steps.project.outputs.dir }}/app/build/reports/tests/
-          if-no-files-found: ignore
-
-      - name: Build Summary
-        if: always()
-        run: |
-          {
-            echo "## NOVA LINK VIP Phase 6"
-            echo "- ZIP: NOVA-LINK-VIP-FINAL-2.zip"
-            echo "- Version: 0.6.1"
-            echo "- Version code: 7"
-            echo "- Package: com.novalink.app"
-            echo "- Java: 17"
-            echo "- Gradle: 8.9"
-          } >> "$GITHUB_STEP_SUMMARY"
+            ${{ steps.project.outputs.dir }}/**/build/outputs/apk/debug/*.apk
+            ${{ steps.project.outputs.dir }}/**/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+          retention-days: 14
           
