@@ -1,15 +1,7 @@
-NOVA LINK — Updated GitHub Actions Workflow
-
-File to replace: ".github/workflows/android.yml"
-
-name: NOVA LINK Android Build
+name: NOVA LINK Android and Backend CI
 
 on:
   push:
-    branches:
-      - main
-      - master
-      - nova-vip-backend-signing
   pull_request:
   workflow_dispatch:
 
@@ -22,8 +14,9 @@ concurrency:
 
 jobs:
   build:
-    name: Backend Tests and Android Build
+    name: NOVA LINK Backend and Android Build
     runs-on: ubuntu-latest
+    timeout-minutes: 60
 
     env:
       ZIP_NAME: NOVA-LINK-VIP-BACKEND-SIGNING.zip
@@ -32,67 +25,75 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Verify project ZIP
+      - name: Verify ZIP file
         shell: bash
         run: |
           set -euo pipefail
 
           if [ ! -f "$ZIP_NAME" ]; then
-            echo "::error::ZIP not found in repository root: $ZIP_NAME"
-            echo "Root files:"
+            echo "::error::ZIP file not found in repository root."
             ls -la
             exit 1
           fi
 
-          echo "ZIP found: $ZIP_NAME"
           unzip -t "$ZIP_NAME"
 
-      - name: Extract NOVA LINK project
+      - name: Extract project ZIP
         shell: bash
         run: |
           set -euo pipefail
 
-          mkdir -p extracted
-          unzip -q "$ZIP_NAME" -d extracted
+          mkdir -p "$RUNNER_TEMP/novalink-source"
 
-          SETTINGS_FILE=$(find extracted -type f \
-            \( -name settings.gradle -o -name settings.gradle.kts \) \
-            -not -path '*/.gradle/*' | head -n 1)
+          unzip -q "$ZIP_NAME" \
+            -d "$RUNNER_TEMP/novalink-source"
 
-          if [ -z "$SETTINGS_FILE" ]; then
-            echo "::error::Android Gradle settings file not found in ZIP"
-            find extracted -maxdepth 3 -type f | head -100
+          mapfile -t SETTINGS_FILES < <(
+            find "$RUNNER_TEMP/novalink-source" \
+              -type f \
+              \( -name settings.gradle \
+                 -o -name settings.gradle.kts \) \
+              -not -path '*/.gradle/*'
+          )
+
+          if [ "${#SETTINGS_FILES[@]}" -ne 1 ]; then
+            echo "::error::Expected exactly one Android Gradle settings file."
+            printf '%s\n' "${SETTINGS_FILES[@]}"
             exit 1
           fi
 
-          PROJECT_DIR=$(dirname "$SETTINGS_FILE")
+          PROJECT_DIR=$(dirname "${SETTINGS_FILES[0]}")
+
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
-          echo "Android project detected at: $PROJECT_DIR"
-          ls -la "$PROJECT_DIR"
+          echo "Android project detected:"
+          echo "$PROJECT_DIR"
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: false
 
-      - name: Install and test backend dependencies
+      - name: Install backend dependencies and run tests
         shell: bash
         run: |
           set -euo pipefail
 
-          BACKEND_PACKAGE=$(find "$PROJECT_DIR" -type f \
-            -name package.json \
-            -not -path '*/node_modules/*' \
-            | grep '/backend/' | head -n 1 || true)
+          mapfile -t BACKEND_FILES < <(
+            find "$PROJECT_DIR" \
+              -type f \
+              -path '*/backend/package.json' \
+              -not -path '*/node_modules/*'
+          )
 
-          if [ -z "$BACKEND_PACKAGE" ]; then
-            echo "::error::Backend package.json not found"
+          if [ "${#BACKEND_FILES[@]}" -ne 1 ]; then
+            echo "::error::Expected exactly one backend/package.json."
+            printf '%s\n' "${BACKEND_FILES[@]}"
             exit 1
           fi
 
-          BACKEND_DIR=$(dirname "$BACKEND_PACKAGE")
+          BACKEND_DIR=$(dirname "${BACKEND_FILES[0]}")
+
           cd "$BACKEND_DIR"
 
           echo "Backend directory: $BACKEND_DIR"
@@ -100,17 +101,23 @@ jobs:
           if [ -f package-lock.json ]; then
             npm ci
           else
-            echo "::warning::No package-lock.json found; using npm install"
-            npm install
+            echo "::error::package-lock.json is missing. Commit a lockfile for reproducible installation."
+            exit 1
           fi
 
-          if node -e "process.exit(require('./package.json').scripts?.test ? 0 : 1)"; then
-            npm test
-          else
-            echo "::warning::No npm test script configured"
-          fi
+          node -e "
+            const p = require('./package.json');
+            if (p.scripts && p.scripts.test) {
+              console.log('Backend test script found.');
+            } else {
+              console.error('Backend test script is missing.');
+              process.exit(1);
+            }
+          "
 
-      - name: Set up Java
+          npm test
+
+      - name: Set up Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -127,21 +134,25 @@ jobs:
 
           PROPERTIES="$PROJECT_DIR/gradle/wrapper/gradle-wrapper.properties"
 
-          if [ -f "$PROPERTIES" ]; then
-            VERSION=$(grep distributionUrl "$PROPERTIES" \
-              | sed -E 's/.*gradle-([0-9]+\.[0-9]+(\.[0-9]+)?)-.*/\1/' \
-              | head -n 1)
-          else
-            VERSION=""
+          if [ ! -f "$PROPERTIES" ]; then
+            echo "::error::gradle-wrapper.properties is missing."
+            exit 1
           fi
 
-          if [ -z "$VERSION" ]; then
-            VERSION="8.9"
-            echo "::warning::Gradle version not detected; using fallback $VERSION"
+          GRADLE_URL=$(sed -n 's/^distributionUrl=//p' "$PROPERTIES" | tail -n 1)
+
+          GRADLE_VERSION=$(printf '%s' "$GRADLE_URL" |
+            sed -E 's/.*gradle-([0-9]+\.[0-9]+(\.[0-9]+)?)-(bin|all)\.zip.*/\1/')
+
+          if [ -z "$GRADLE_VERSION" ] ||
+             [ "$GRADLE_VERSION" = "$GRADLE_URL" ]; then
+            echo "::error::Could not detect Gradle version from wrapper properties."
+            exit 1
           fi
 
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "Using Gradle $VERSION"
+          echo "version=$GRADLE_VERSION" >> "$GITHUB_OUTPUT"
+
+          echo "Detected Gradle version: $GRADLE_VERSION"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -152,11 +163,16 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+
           cd "$PROJECT_DIR"
 
-          if [ ! -f gradlew ] || [ ! -f gradle/wrapper/gradle-wrapper.jar ]; then
-            echo "Generating missing Gradle Wrapper"
-            gradle wrapper --gradle-version "${{ steps.gradle.outputs.version }}"
+          if [ ! -f gradlew ] ||
+             [ ! -f gradle/wrapper/gradle-wrapper.jar ]; then
+
+            echo "Generating missing Gradle Wrapper."
+
+            gradle wrapper \
+              --gradle-version "${{ steps.gradle.outputs.version }}"
           fi
 
           chmod +x gradlew
@@ -165,111 +181,73 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cd "$PROJECT_DIR"
-          ./gradlew testDebugUnitTest --no-daemon
 
-      - name: Build debug APK
+          cd "$PROJECT_DIR"
+
+          ./gradlew \
+            testDebugUnitTest \
+            --no-daemon \
+            --stacktrace
+
+      - name: Build Android debug APK
         shell: bash
         run: |
           set -euo pipefail
-          cd "$PROJECT_DIR"
-          ./gradlew assembleDebug --no-daemon
-
-      - name: Build production release APK
-        id: release
-        shell: bash
-        env:
-          NOVA_KEYSTORE_BASE64: ${{ secrets.NOVA_KEYSTORE_BASE64 }}
-          NOVA_KEY_ALIAS: ${{ secrets.NOVA_KEY_ALIAS }}
-          NOVA_KEYSTORE_PASSWORD: ${{ secrets.NOVA_KEYSTORE_PASSWORD }}
-          NOVA_KEY_PASSWORD: ${{ secrets.NOVA_KEY_PASSWORD }}
-        run: |
-          set -euo pipefail
-
-          if [ -z "$NOVA_KEYSTORE_BASE64" ] ||
-             [ -z "$NOVA_KEY_ALIAS" ] ||
-             [ -z "$NOVA_KEYSTORE_PASSWORD" ] ||
-             [ -z "$NOVA_KEY_PASSWORD" ]; then
-            echo "Production signing secrets are incomplete."
-            echo "Release APK will not be built."
-            echo "release_built=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          KEYSTORE_PATH="$RUNNER_TEMP/novalink-release.jks"
-          echo "$NOVA_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
-
-          if [ ! -s "$KEYSTORE_PATH" ]; then
-            echo "::error::Decoded keystore is empty"
-            exit 1
-          fi
-
-          echo "NOVA_KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
-          echo "NOVA_REQUIRE_RELEASE_SIGNING=1" >> "$GITHUB_ENV"
 
           cd "$PROJECT_DIR"
 
-          ./gradlew assembleRelease --no-daemon
+          ./gradlew \
+            assembleDebug \
+            --no-daemon \
+            --stacktrace
 
-          echo "release_built=true" >> "$GITHUB_OUTPUT"
-
-      - name: Verify APK signatures and generate SHA-256
+      - name: Verify APK and generate SHA-256
         shell: bash
         run: |
           set -euo pipefail
 
           mkdir -p "$GITHUB_WORKSPACE/artifacts"
 
-          APKSIGNER=$(find "$ANDROID_HOME/build-tools" \
-            -type f -name apksigner | sort -V | tail -n 1)
-
-          if [ -z "$APKSIGNER" ]; then
-            echo "::error::apksigner not found"
-            exit 1
-          fi
-
           mapfile -t APK_FILES < <(
-            find "$PROJECT_DIR" -type f -name '*.apk'
+            find "$PROJECT_DIR" \
+              -type f \
+              -path '*/build/outputs/apk/debug/*.apk'
           )
 
           if [ "${#APK_FILES[@]}" -eq 0 ]; then
-            echo "::error::No APK files were generated"
+            echo "::error::No debug APK was generated."
+            exit 1
+          fi
+
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" \
+            -type f \
+            -name apksigner \
+            | sort -V \
+            | tail -n 1)
+
+          if [ -z "$APKSIGNER" ]; then
+            echo "::error::Android apksigner was not found."
             exit 1
           fi
 
           for APK in "${APK_FILES[@]}"; do
-            echo "Verifying: $APK"
+            echo "Verifying APK: $APK"
 
             "$APKSIGNER" verify --verbose --print-certs "$APK"
-
-            if [[ "$APK" == *"/release/"* ]]; then
-              CERT_INFO=$("$APKSIGNER" verify --print-certs "$APK" 2>&1)
-
-              if echo "$CERT_INFO" | grep -qi "CN=Android Debug"; then
-                echo "::error::Release APK is signed with Android Debug certificate"
-                exit 1
-              fi
-            fi
 
             cp "$APK" "$GITHUB_WORKSPACE/artifacts/"
           done
 
           cd "$GITHUB_WORKSPACE/artifacts"
+
           sha256sum *.apk > SHA256SUMS.txt
 
           sha256sum --check SHA256SUMS.txt
 
-      - name: Upload APKs and checksums
+      - name: Upload APK and checksum artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: NOVA-LINK-APK-Artifacts
+          name: NOVA-LINK-DEBUG-APK
           path: artifacts/
           if-no-files-found: error
           retention-days: 30
-
-Important implementation notes before using this workflow:
-
-- The release signing configuration in "app/build.gradle.kts" must actually read the keystore path and credential environment variables used here. Verify that mapping before running.
-- The workflow builds a release APK only when all four signing secrets are configured.
-- If the project has a different Gradle version or backend folder layout, adjust detection accordingly.
-- A successful static workflow check does not prove that the build, signing or tests pass. The actual GitHub Actions run is the verification.
