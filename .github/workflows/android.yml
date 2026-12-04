@@ -45,6 +45,7 @@ jobs:
           fi
           echo "dir=$dir" >> "$GITHUB_OUTPUT"
           echo "Gradle project: $dir"
+          ls -la "$dir"
 
       - name: Generate Gradle wrapper
         shell: bash
@@ -56,20 +57,29 @@ jobs:
           test -f gradle/wrapper/gradle-wrapper.jar
 
       - name: Build debug APK
+        id: debug
         shell: bash
         working-directory: ${{ steps.proj.outputs.dir }}
         run: |
-          set -o pipefail
-          ./gradlew --no-daemon --stacktrace :app:assembleDebug 2>&1 | tee "$GITHUB_WORKSPACE/build-debug.log"
+          set +e
+          ./gradlew --no-daemon --stacktrace :app:assembleDebug > "$GITHUB_WORKSPACE/build-debug.log" 2>&1
+          code=$?
+          tail -n 60 "$GITHUB_WORKSPACE/build-debug.log"
+          exit $code
 
       - name: Unit tests
+        id: tests
         shell: bash
         working-directory: ${{ steps.proj.outputs.dir }}
         run: |
-          set -o pipefail
-          ./gradlew --no-daemon --stacktrace :app:testDebugUnitTest 2>&1 | tee "$GITHUB_WORKSPACE/build-test.log"
+          set +e
+          ./gradlew --no-daemon --stacktrace :app:testDebugUnitTest > "$GITHUB_WORKSPACE/build-test.log" 2>&1
+          code=$?
+          tail -n 60 "$GITHUB_WORKSPACE/build-test.log"
+          exit $code
 
       - name: Build release APK
+        id: release
         shell: bash
         working-directory: ${{ steps.proj.outputs.dir }}
         env:
@@ -78,7 +88,7 @@ jobs:
           NOVA_KEY_ALIAS: ${{ secrets.NOVA_KEY_ALIAS }}
           NOVA_KEY_PASSWORD: ${{ secrets.NOVA_KEY_PASSWORD }}
         run: |
-          set -o pipefail
+          set +e
           if [ -n "$NOVA_KEYSTORE_BASE64" ]; then
             echo "$NOVA_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
             export NOVA_KEYSTORE_PATH="$RUNNER_TEMP/release.jks"
@@ -86,7 +96,39 @@ jobs:
           else
             echo "No keystore secret: release APK is signed with the debug key (test use only)."
           fi
-          ./gradlew --no-daemon --stacktrace :app:assembleRelease 2>&1 | tee "$GITHUB_WORKSPACE/build-release.log"
+          ./gradlew --no-daemon --stacktrace :app:assembleRelease > "$GITHUB_WORKSPACE/build-release.log" 2>&1
+          code=$?
+          tail -n 60 "$GITHUB_WORKSPACE/build-release.log"
+          exit $code
+
+      - name: Show errors as annotations
+        if: failure()
+        shell: bash
+        run: |
+          for f in build-debug.log build-test.log build-release.log; do
+            p="$GITHUB_WORKSPACE/$f"
+            [ -f "$p" ] || continue
+            echo "== $f =="
+            # Kotlin compiler errors
+            grep -E '^e: ' "$p" | head -n 25 | while IFS= read -r line; do
+              echo "::error title=Kotlin error ($f)::${line//$'\r'/}"
+            done
+            # Gradle failure summary
+            awk '/What went wrong:/{flag=1;next} /^\* Try:/{flag=0} flag' "$p" | head -n 10 | while IFS= read -r line; do
+              [ -n "$line" ] && echo "::error title=Gradle ($f)::${line//$'\r'/}"
+            done
+            # Failed unit tests
+            grep -E ' FAILED$' "$p" | head -n 15 | while IFS= read -r line; do
+              echo "::error title=Test failed ($f)::${line//$'\r'/}"
+            done
+          done
+          {
+            echo "## Android build failed"
+            for f in build-debug.log build-test.log build-release.log; do
+              p="$GITHUB_WORKSPACE/$f"; [ -f "$p" ] || continue
+              echo "### $f (last 40 lines)"; echo '```'; tail -n 40 "$p"; echo '```'
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Collect APKs and reports
         if: always()
@@ -94,42 +136,19 @@ jobs:
         run: |
           mkdir -p "$GITHUB_WORKSPACE/apk-out" "$GITHUB_WORKSPACE/test-reports"
           dir="${{ steps.proj.outputs.dir }}"
-          cp -f "$dir"/app/build/outputs/apk/debug/*.apk "$GITHUB_WORKSPACE/apk-out/" 2>/dev/null || true
-          cp -f "$dir"/app/build/outputs/apk/release/*.apk "$GITHUB_WORKSPACE/apk-out/" 2>/dev/null || true
+          find "$dir/app/build/outputs/apk" -name '*.apk' -exec cp -f {} "$GITHUB_WORKSPACE/apk-out/" \; 2>/dev/null || true
           cp -a "$dir"/app/build/reports/. "$GITHUB_WORKSPACE/test-reports/" 2>/dev/null || true
-          ls -la "$GITHUB_WORKSPACE/apk-out" || true
+          echo "APK files:"; ls -la "$GITHUB_WORKSPACE/apk-out" || true
 
-      - name: Summarize failure
-        if: failure()
-        shell: bash
-        run: |
-          {
-            echo "## Android build failed"
-            echo '```'
-            grep -hE "^e: |error:|FAILED|What went wrong" -A3 \
-              "$GITHUB_WORKSPACE/build-debug.log" \
-              "$GITHUB_WORKSPACE/build-test.log" \
-              "$GITHUB_WORKSPACE/build-release.log" 2>/dev/null | head -n 120 || true
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Upload debug APK
+      - name: Upload APKs
         if: always()
         uses: actions/upload-artifact@v5
         with:
-          name: novalink-debug-apk
-          path: apk-out/*-debug.apk
+          name: novalink-apks
+          path: apk-out/*.apk
           if-no-files-found: warn
 
-      - name: Upload release APK
-        if: success()
-        uses: actions/upload-artifact@v5
-        with:
-          name: novalink-release-apk
-          path: apk-out/*-release.apk
-          if-no-files-found: warn
-
-      - name: Upload build logs
+      - name: Upload build logs and reports
         if: always()
         uses: actions/upload-artifact@v5
         with:
@@ -170,7 +189,8 @@ jobs:
           pkg=$(find "$GITHUB_WORKSPACE" -maxdepth 4 -path '*/backend/package.json' \
                   -not -path '*/node_modules/*' | head -n 1)
           if [ -z "$pkg" ]; then
-            echo "::error::backend/package.json not found (searched 4 levels deep)"
+            echo "::error::backend/package.json is not in this repository. Commit the backend/ folder from the ZIP (backend/package.json, src/, migrations/, tests/)."
+            echo "Files in repository (3 levels):"
             find "$GITHUB_WORKSPACE" -maxdepth 3 -not -path '*/.git/*' | sort | head -n 200
             exit 1
           fi
