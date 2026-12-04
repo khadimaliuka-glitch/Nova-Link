@@ -12,14 +12,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-java@v4
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
 
-      - uses: android-actions/setup-android@v3
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3.2.2
 
-      - uses: gradle/actions/setup-gradle@v4
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.9
 
@@ -28,8 +31,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # The Gradle project is the directory that contains settings.gradle.kts:
-          # either the repository root or NovaLink/ (the layout of the delivered ZIP).
           dir=""
           if [ -f "$GITHUB_WORKSPACE/settings.gradle.kts" ]; then
             dir="$GITHUB_WORKSPACE"
@@ -59,3 +60,185 @@ jobs:
             echo "::error::gradle/wrapper/gradle-wrapper.jar is missing"
             exit 1
           fi
+          if [ ! -f ./gradle/wrapper/gradle-wrapper.properties ]; then
+            echo "::error::gradle/wrapper/gradle-wrapper.properties is missing"
+            exit 1
+          fi
+          chmod +x ./gradlew
+          test -x ./gradlew
+          echo "Gradle wrapper present and executable"
+          ./gradlew --version | head -n 20
+
+      - name: Optional release signing (only if secrets exist)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.NOVA_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "NOVA_KEYSTORE_PATH=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+            echo "NOVA_REQUIRE_RELEASE_SIGNING=1" >> "$GITHUB_ENV"
+            echo "Release keystore found — production signing will be required."
+          else
+            echo "No keystore secret: release APK will be signed with the debug key (test use only)."
+            echo "NOVA_REQUIRE_RELEASE_SIGNING=0" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build debug APK
+        id: debug
+        shell: bash
+        env:
+          NOVA_KEYSTORE_PASSWORD: ${{ secrets.NOVA_KEYSTORE_PASSWORD }}
+          NOVA_KEY_ALIAS: ${{ secrets.NOVA_KEY_ALIAS }}
+          NOVA_KEY_PASSWORD: ${{ secrets.NOVA_KEY_PASSWORD }}
+        run: |
+          set -o pipefail
+          cd "${{ steps.proj.outputs.dir }}"
+          ./gradlew --no-daemon --stacktrace :app:assembleDebug 2>&1 | tee "$GITHUB_WORKSPACE/build-debug.log"
+
+      - name: Unit tests
+        id: tests
+        shell: bash
+        run: |
+          set -o pipefail
+          cd "${{ steps.proj.outputs.dir }}"
+          ./gradlew --no-daemon --stacktrace :app:testDebugUnitTest 2>&1 | tee "$GITHUB_WORKSPACE/build-test.log"
+
+      - name: Build release APK
+        shell: bash
+        env:
+          NOVA_KEYSTORE_PASSWORD: ${{ secrets.NOVA_KEYSTORE_PASSWORD }}
+          NOVA_KEY_ALIAS: ${{ secrets.NOVA_KEY_ALIAS }}
+          NOVA_KEY_PASSWORD: ${{ secrets.NOVA_KEY_PASSWORD }}
+        run: |
+          set -o pipefail
+          cd "${{ steps.proj.outputs.dir }}"
+          ./gradlew --no-daemon --stacktrace :app:assembleRelease 2>&1 | tee "$GITHUB_WORKSPACE/build-release.log"
+
+      - name: Collect outputs
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/apk-out" "$GITHUB_WORKSPACE/test-reports"
+          dir="${{ steps.proj.outputs.dir }}"
+          cp -f "$dir"/app/build/outputs/apk/debug/*.apk "$GITHUB_WORKSPACE/apk-out/" 2>/dev/null || true
+          cp -f "$dir"/app/build/outputs/apk/release/*.apk "$GITHUB_WORKSPACE/apk-out/" 2>/dev/null || true
+          cp -a "$dir"/app/build/reports/. "$GITHUB_WORKSPACE/test-reports/" 2>/dev/null || true
+          ls -la "$GITHUB_WORKSPACE/apk-out" || true
+
+      - name: Verify APK signatures and checksums
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "## APK verification" >> "$GITHUB_STEP_SUMMARY"
+          for apk in "$GITHUB_WORKSPACE"/apk-out/*.apk; do
+            [ -f "$apk" ] || continue
+            name=$(basename "$apk")
+            echo "### $name" >> "$GITHUB_STEP_SUMMARY"
+            if command -v apksigner >/dev/null 2>&1; then
+              apksigner verify --print-certs "$apk" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || echo "apksigner reported issues for $name" >> "$GITHUB_STEP_SUMMARY"
+            else
+              AS=\( (find " \){ANDROID_HOME:-$HOME/Android/Sdk}" -name apksigner -type f 2>/dev/null | head -n 1 || true)
+              if [ -n "$AS" ]; then
+                "$AS" verify --print-certs "$apk" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || true
+              else
+                echo "apksigner not found; skipping signature print" >> "$GITHUB_STEP_SUMMARY"
+              fi
+            fi
+            sha=$(sha256sum "$apk" | awk '{print $1}')
+            echo "$sha  $name" | tee -a "$GITHUB_WORKSPACE/apk-out/$name.sha256"
+            echo "- SHA-256: \`$sha\`" >> "$GITHUB_STEP_SUMMARY"
+          done
+
+      - name: Report build errors
+        if: failure()
+        shell: bash
+        run: |
+          {
+            echo "## Build failed"
+            echo '```'
+            grep -hE "^e: |error:|FAILED|What went wrong" -A3 \
+              "$GITHUB_WORKSPACE/build-debug.log" \
+              "$GITHUB_WORKSPACE/build-test.log" \
+              "$GITHUB_WORKSPACE/build-release.log" 2>/dev/null | head -n 120
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload debug APK
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: novalink-debug-apk
+          path: apk-out/*-debug.apk
+          if-no-files-found: warn
+
+      - name: Upload release APK
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: novalink-release-apk
+          path: apk-out/*-release.apk
+          if-no-files-found: warn
+
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: |
+            build-debug.log
+            build-test.log
+            build-release.log
+            test-reports/**
+          if-no-files-found: ignore
+
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: novalink
+          POSTGRES_PASSWORD: novalink
+          POSTGRES_DB: novalink
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U novalink" --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Locate backend directory
+        run: |
+          d=$(find "$GITHUB_WORKSPACE" -maxdepth 3 -type f -path '*/backend/package.json' | head -n 1)
+          test -n "$d" || { echo "::error::backend/package.json not found"; exit 1; }
+          echo "BACKEND_DIR=$(dirname "$d")" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install dependencies
+        run: cd "$BACKEND_DIR" && npm install --no-audit --no-fund
+      - name: Syntax check
+        run: cd "$BACKEND_DIR" && node --check src/server.js && node --check src/db.js && node --check src/migrate.js
+      - name: Unit/migration tests (SQLite)
+        run: cd "$BACKEND_DIR" && npm test
+      - name: Migrate PostgreSQL
+        env:
+          DATABASE_URL: postgres://novalink:novalink@localhost:5432/novalink
+        run: cd "$BACKEND_DIR" && npm run migrate
+      - name: Live API tests against PostgreSQL
+        env:
+          DATABASE_URL: postgres://novalink:novalink@localhost:5432/novalink
+          JWT_SECRET: ci-only-secret-0123456789abcdef
+          REQUIRE_SECRETS: "1"
+          CORS_ORIGIN: "*"
+          NODE_ENV: development
+          PORT: "8099"
+        run: |
+          cd "$BACKEND_DIR"
+          node src/server.js > server.log 2>&1 &
+          for i in $(seq 1 30); do curl -fs http://localhost:8099/health && break; sleep 1; done
+          TEST_BASE_URL=http://localhost:8099 npm test
+      - name: Server log
+        if: always()
+        run: cat "$BACKEND_DIR/server.log" || true
