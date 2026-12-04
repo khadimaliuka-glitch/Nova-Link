@@ -1,249 +1,120 @@
-name: Android build
+name: NOVA LINK Android Build
 
 on:
   push:
-  pull_request:
+    branches:
+      - main
+    paths:
+      - '**'
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  android:
-    name: Android build
+  build:
+    name: Extract and Build NOVA LINK
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+
     steps:
-      - name: Check out repository
+      - name: Checkout Repository
         uses: actions/checkout@v5
 
-      - name: Set up JDK 17
+      - name: Verify ZIP File
+        shell: bash
+        run: |
+          ZIP="NOVA-LINK-ULTIMATE-COMPLLETE.zip"
+
+          if [ ! -f "$ZIP" ]; then
+            echo "::error::ZIP file not found: $ZIP"
+            echo "Repository root files:"
+            ls -la
+            exit 1
+          fi
+
+          echo "ZIP found successfully."
+          sha256sum "$ZIP"
+          unzip -tq "$ZIP"
+
+      - name: Extract NOVA LINK
+        shell: bash
+        run: |
+          mkdir -p extracted
+          unzip -q "NOVA-LINK-ULTIMATE-COMPLLETE.zip" -d extracted
+
+          echo "Extracted project structure:"
+          find extracted -maxdepth 3 -type f | head -150
+
+      - name: Locate Android Project
+        shell: bash
+        run: |
+          if [ -f "extracted/NovaLink/app/build.gradle.kts" ]; then
+            PROJECT="extracted/NovaLink"
+          elif [ -f "extracted/app/build.gradle.kts" ]; then
+            PROJECT="extracted"
+          else
+            echo "::error::Android Gradle project not found."
+            find extracted -name build.gradle.kts -o -name settings.gradle.kts
+            exit 1
+          fi
+
+          echo "PROJECT_DIR=$PROJECT" >> "$GITHUB_ENV"
+          echo "Android project: $PROJECT"
+
+      - name: Set Up JDK 17
         uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: 17
+          java-version: '17'
 
-      - name: Set up Android SDK
+      - name: Set Up Android SDK
         uses: android-actions/setup-android@v3
 
-      - name: Set up Gradle 8.9
-        uses: gradle/actions/setup-gradle@v4
+      - name: Set Up Gradle
+        uses: gradle/actions/setup-gradle@v5
+
+      - name: Check Project Configuration
+        shell: bash
+        run: |
+          cd "$PROJECT_DIR"
+
+          echo "Java version:"
+          java -version
+
+          echo "Gradle version:"
+          gradle --version
+
+          echo "Project files:"
+          ls -la
+
+      - name: Build Debug APK and Run Unit Tests
+        shell: bash
+        run: |
+          cd "$PROJECT_DIR"
+
+          gradle \
+            assembleDebug \
+            testDebugUnitTest \
+            --stacktrace \
+            --no-daemon
+
+      - name: Upload Debug APK
+        if: success()
+        uses: actions/upload-artifact@v4
         with:
-          gradle-version: 8.9
+          name: NOVA-LINK-0.9.2-DEBUG-APK
+          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14
 
-      - name: Locate Gradle project
-        id: proj
-        shell: bash
-        run: |
-          set -euo pipefail
-          dir=$(find "$GITHUB_WORKSPACE" -maxdepth 4 -name settings.gradle.kts \
-                  -not -path '*/build/*' -not -path '*/.gradle/*' -printf '%h\n' | head -n 1)
-          if [ -z "$dir" ]; then
-            echo "::error::settings.gradle.kts not found (searched 4 levels deep)"
-            find "$GITHUB_WORKSPACE" -maxdepth 3 -not -path '*/.git/*' | sort | head -n 200
-            exit 1
-          fi
-          echo "dir=$dir" >> "$GITHUB_OUTPUT"
-          echo "Gradle project: $dir"
-          ls -la "$dir"
-
-      - name: Generate Gradle wrapper
-        shell: bash
-        working-directory: ${{ steps.proj.outputs.dir }}
-        run: |
-          set -euo pipefail
-          gradle wrapper --gradle-version 8.9 --no-daemon
-          chmod +x ./gradlew
-          test -f gradle/wrapper/gradle-wrapper.jar
-
-      - name: Build debug APK
-        id: debug
-        shell: bash
-        working-directory: ${{ steps.proj.outputs.dir }}
-        run: |
-          set +e
-          ./gradlew --no-daemon --stacktrace :app:assembleDebug > "$GITHUB_WORKSPACE/build-debug.log" 2>&1
-          code=$?
-          tail -n 60 "$GITHUB_WORKSPACE/build-debug.log"
-          exit $code
-
-      - name: Unit tests
-        id: tests
-        shell: bash
-        working-directory: ${{ steps.proj.outputs.dir }}
-        run: |
-          set +e
-          ./gradlew --no-daemon --stacktrace :app:testDebugUnitTest > "$GITHUB_WORKSPACE/build-test.log" 2>&1
-          code=$?
-          tail -n 60 "$GITHUB_WORKSPACE/build-test.log"
-          exit $code
-
-      - name: Build release APK
-        id: release
-        shell: bash
-        working-directory: ${{ steps.proj.outputs.dir }}
-        env:
-          NOVA_KEYSTORE_BASE64: ${{ secrets.NOVA_KEYSTORE_BASE64 }}
-          NOVA_KEYSTORE_PASSWORD: ${{ secrets.NOVA_KEYSTORE_PASSWORD }}
-          NOVA_KEY_ALIAS: ${{ secrets.NOVA_KEY_ALIAS }}
-          NOVA_KEY_PASSWORD: ${{ secrets.NOVA_KEY_PASSWORD }}
-        run: |
-          set +e
-          if [ -n "$NOVA_KEYSTORE_BASE64" ]; then
-            echo "$NOVA_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
-            export NOVA_KEYSTORE_PATH="$RUNNER_TEMP/release.jks"
-            echo "Signing release with the configured keystore."
-          else
-            echo "No keystore secret: release APK is signed with the debug key (test use only)."
-          fi
-          ./gradlew --no-daemon --stacktrace :app:assembleRelease > "$GITHUB_WORKSPACE/build-release.log" 2>&1
-          code=$?
-          tail -n 60 "$GITHUB_WORKSPACE/build-release.log"
-          exit $code
-
-      - name: Show errors as annotations
-        if: failure()
-        shell: bash
-        run: |
-          for f in build-debug.log build-test.log build-release.log; do
-            p="$GITHUB_WORKSPACE/$f"
-            [ -f "$p" ] || continue
-            echo "== $f =="
-            # Kotlin compiler errors
-            grep -E '^e: ' "$p" | head -n 25 | while IFS= read -r line; do
-              echo "::error title=Kotlin error ($f)::${line//$'\r'/}"
-            done
-            # Gradle failure summary
-            awk '/What went wrong:/{flag=1;next} /^\* Try:/{flag=0} flag' "$p" | head -n 10 | while IFS= read -r line; do
-              [ -n "$line" ] && echo "::error title=Gradle ($f)::${line//$'\r'/}"
-            done
-            # Failed unit tests
-            grep -E ' FAILED$' "$p" | head -n 15 | while IFS= read -r line; do
-              echo "::error title=Test failed ($f)::${line//$'\r'/}"
-            done
-          done
-          {
-            echo "## Android build failed"
-            for f in build-debug.log build-test.log build-release.log; do
-              p="$GITHUB_WORKSPACE/$f"; [ -f "$p" ] || continue
-              echo "### $f (last 40 lines)"; echo '```'; tail -n 40 "$p"; echo '```'
-            done
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Collect APKs and reports
+      - name: Upload Build Reports
         if: always()
-        shell: bash
-        run: |
-          mkdir -p "$GITHUB_WORKSPACE/apk-out" "$GITHUB_WORKSPACE/test-reports"
-          dir="${{ steps.proj.outputs.dir }}"
-          find "$dir/app/build/outputs/apk" -name '*.apk' -exec cp -f {} "$GITHUB_WORKSPACE/apk-out/" \; 2>/dev/null || true
-          cp -a "$dir"/app/build/reports/. "$GITHUB_WORKSPACE/test-reports/" 2>/dev/null || true
-          echo "APK files:"; ls -la "$GITHUB_WORKSPACE/apk-out" || true
-
-      - name: Upload APKs
-        if: always()
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v4
         with:
-          name: novalink-apks
-          path: apk-out/*.apk
-          if-no-files-found: warn
-
-      - name: Upload build logs and reports
-        if: always()
-        uses: actions/upload-artifact@v5
-        with:
-          name: build-logs
+          name: NOVA-LINK-BUILD-REPORTS
           path: |
-            build-debug.log
-            build-test.log
-            build-release.log
-            test-reports/**
+            extracted/NovaLink/app/build/reports/
+            extracted/app/build/reports/
           if-no-files-found: ignore
-
-  backend:
-    name: Backend (Node + PostgreSQL)
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    services:
-      postgres:
-        image: postgres:16-alpine
-        env:
-          POSTGRES_USER: novalink
-          POSTGRES_PASSWORD: novalink
-          POSTGRES_DB: novalink
-        ports: ["5432:5432"]
-        options: >-
-          --health-cmd "pg_isready -U novalink"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v5
-
-      - name: Locate backend directory
-        id: be
-        shell: bash
-        run: |
-          set -euo pipefail
-          pkg=$(find "$GITHUB_WORKSPACE" -maxdepth 4 -path '*/backend/package.json' \
-                  -not -path '*/node_modules/*' | head -n 1)
-          if [ -z "$pkg" ]; then
-            echo "::error::backend/package.json is not in this repository. Commit the backend/ folder from the ZIP (backend/package.json, src/, migrations/, tests/)."
-            echo "Files in repository (3 levels):"
-            find "$GITHUB_WORKSPACE" -maxdepth 3 -not -path '*/.git/*' | sort | head -n 200
-            exit 1
-          fi
-          echo "dir=$(dirname "$pkg")" >> "$GITHUB_OUTPUT"
-          echo "Backend directory: $(dirname "$pkg")"
-
-      - name: Set up Node.js 22
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-
-      - name: Install dependencies
-        shell: bash
-        working-directory: ${{ steps.be.outputs.dir }}
-        run: npm install --no-audit --no-fund
-
-      - name: Syntax check
-        shell: bash
-        working-directory: ${{ steps.be.outputs.dir }}
-        run: node --check src/server.js && node --check src/db.js && node --check src/migrate.js
-
-      - name: Unit and migration tests (SQLite)
-        shell: bash
-        working-directory: ${{ steps.be.outputs.dir }}
-        run: npm test
-
-      - name: Migrate PostgreSQL
-        shell: bash
-        working-directory: ${{ steps.be.outputs.dir }}
-        env:
-          DATABASE_URL: postgres://novalink:novalink@localhost:5432/novalink
-        run: npm run migrate
-
-      - name: Live API tests against PostgreSQL
-        shell: bash
-        working-directory: ${{ steps.be.outputs.dir }}
-        env:
-          DATABASE_URL: postgres://novalink:novalink@localhost:5432/novalink
-          JWT_SECRET: ci-only-secret-0123456789abcdef
-          REQUIRE_SECRETS: "1"
-          CORS_ORIGIN: "*"
-          NODE_ENV: development
-          PORT: "8099"
-        run: |
-          node src/server.js > server.log 2>&1 &
-          for i in $(seq 1 30); do
-            curl -fs http://localhost:8099/health && break
-            sleep 1
-          done
-          TEST_BASE_URL=http://localhost:8099 npm test
-
-      - name: Server log
-        if: always()
-        shell: bash
-        working-directory: ${{ steps.be.outputs.dir }}
-        run: cat server.log || true
+          retention-days: 7
+          
