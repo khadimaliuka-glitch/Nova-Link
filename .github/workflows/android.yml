@@ -1,34 +1,209 @@
-      - name: Install backend dependencies and run tests
+name: NOVA LINK Backend and Android Build
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nova-link-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Backend Tests and Android APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: ''
+
+      - name: Locate and install backend dependencies
         shell: bash
         run: |
           set -euo pipefail
 
+          PROJECT_DIR="$GITHUB_WORKSPACE"
+          ZIP_FILE="$GITHUB_WORKSPACE/NOVA-LINK-VIP-BACKEND-SIGNING.zip"
+
+          if [ -f "$ZIP_FILE" ]; then
+            echo "Found NOVA LINK project ZIP."
+            PROJECT_DIR="$RUNNER_TEMP/novalink-source"
+            mkdir -p "$PROJECT_DIR"
+            unzip -oq "$ZIP_FILE" -d "$PROJECT_DIR"
+
+            if [ ! -f "$PROJECT_DIR/backend/package.json" ]; then
+              FOUND_PACKAGE="$(find "$PROJECT_DIR" -type f -path '*/backend/package.json' -print -quit)"
+              if [ -n "$FOUND_PACKAGE" ]; then
+                PROJECT_DIR="${FOUND_PACKAGE%/backend/package.json}"
+              fi
+            fi
+          fi
+
           BACKEND_DIR="$PROJECT_DIR/backend"
 
+          echo "Project directory: $PROJECT_DIR"
+          echo "Backend directory: $BACKEND_DIR"
+
           if [ ! -f "$BACKEND_DIR/package.json" ]; then
-            echo "::error::Backend package.json not found at $BACKEND_DIR"
+            echo "::error::backend/package.json was not found."
+            echo "Available package.json files:"
+            find "$PROJECT_DIR" -name package.json -type f -print || true
             exit 1
           fi
 
           cd "$BACKEND_DIR"
 
-          echo "Node version:"
-          node --version
-
-          echo "NPM version:"
-          npm --version
-
           echo "Installing backend dependencies..."
-
           npm install --no-audit --no-fund
 
-          echo "Installed dependencies successfully."
+          echo "Backend dependencies installed successfully."
+
+          echo "Checking backend npm scripts..."
+          npm run
 
           if node -e "process.exit(require('./package.json').scripts?.test ? 0 : 1)"; then
             echo "Running backend tests..."
             npm test
           else
-            echo "::warning::No test script found in backend/package.json"
-            npm run
+            echo "::warning::No test script exists in backend/package.json. Dependency installation passed, but backend tests were skipped."
           fi
+
+      - name: Set up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Locate Android project
+        id: android
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          PROJECT_DIR="$GITHUB_WORKSPACE"
+          ZIP_FILE="$GITHUB_WORKSPACE/NOVA-LINK-VIP-BACKEND-SIGNING.zip"
+
+          if [ -f "$ZIP_FILE" ]; then
+            PROJECT_DIR="$RUNNER_TEMP/novalink-source"
+
+            if [ ! -d "$PROJECT_DIR" ]; then
+              mkdir -p "$PROJECT_DIR"
+              unzip -oq "$ZIP_FILE" -d "$PROJECT_DIR"
+            fi
+          fi
+
+          if [ ! -f "$PROJECT_DIR/settings.gradle" ] && [ ! -f "$PROJECT_DIR/settings.gradle.kts" ]; then
+            SETTINGS_FILE="$(find "$PROJECT_DIR" -type f \( -name settings.gradle -o -name settings.gradle.kts \) -print -quit)"
+
+            if [ -n "$SETTINGS_FILE" ]; then
+              PROJECT_DIR="$(dirname "$SETTINGS_FILE")"
+            fi
+          fi
+
+          if [ ! -f "$PROJECT_DIR/settings.gradle" ] && [ ! -f "$PROJECT_DIR/settings.gradle.kts" ]; then
+            echo "::error::Android Gradle project settings file was not found."
+            find "$PROJECT_DIR" -maxdepth 4 -type f \( -name settings.gradle -o -name settings.gradle.kts \) -print || true
+            exit 1
+          fi
+
+          echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+          echo "Android project: $PROJECT_DIR"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build debug APK
+        working-directory: ${{ steps.android.outputs.project_dir }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [ -f "./gradlew" ]; then
+            chmod +x ./gradlew
+            ./gradlew --no-daemon assembleDebug
+          else
+            echo "::error::Gradle wrapper script is missing. A valid Gradle wrapper is required."
+            exit 1
+          fi
+
+      - name: Verify APK exists
+        id: apk
+        working-directory: ${{ steps.android.outputs.project_dir }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          APK_PATH="$(find . -type f -path '*/build/outputs/apk/debug/*.apk' -print -quit)"
+
+          if [ -z "$APK_PATH" ]; then
+            echo "::error::Debug APK was not generated."
+            exit 1
+          fi
+
+          mkdir -p "$GITHUB_WORKSPACE/release"
+          cp "$APK_PATH" "$GITHUB_WORKSPACE/release/NOVA-LINK-debug.apk"
+
+          echo "apk_path=$GITHUB_WORKSPACE/release/NOVA-LINK-debug.apk" >> "$GITHUB_OUTPUT"
+
+          echo "APK generated successfully."
+
+      - name: Verify APK signature
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+
+          if [ -z "$SDK_ROOT" ]; then
+            echo "::error::Android SDK location is unavailable."
+            exit 1
+          fi
+
+          APKSIGNER="$(find "$SDK_ROOT/build-tools" -type f -name apksigner -print | sort -V | tail -n 1)"
+
+          if [ -z "$APKSIGNER" ]; then
+            echo "::error::apksigner was not found in Android SDK build-tools."
+            exit 1
+          fi
+
+          "$APKSIGNER" verify --verbose --print-certs "$GITHUB_WORKSPACE/release/NOVA-LINK-debug.apk"
+
+          echo "APK signature verification passed."
+
+      - name: Generate SHA-256 checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cd "$GITHUB_WORKSPACE/release"
+          sha256sum NOVA-LINK-debug.apk > NOVA-LINK-debug.apk.sha256
+
+          cat NOVA-LINK-debug.apk.sha256
+
+      - name: Upload NOVA LINK build artifacts
+        uses: actions/upload-artifact@v6
+        with:
+          name: NOVA-LINK-BUILD-${{ github.run_number }}
+          path: |
+            release/NOVA-LINK-debug.apk
+            release/NOVA-LINK-debug.apk.sha256
+          if-no-files-found: error
+          retention-days: 30
           
