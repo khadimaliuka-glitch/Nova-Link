@@ -61,21 +61,26 @@ jobs:
           fi
           if [ -z "$dir" ]; then
             echo "::error::No settings.gradle.kts found"
-            find "$GITHUB_WORKSPACE" -maxdepth 2 -type f | head -n 80
+            find "$GITHUB_WORKSPACE" -maxdepth 3 -type f | head -n 100
             exit 1
           fi
           echo "dir=$dir" >> "$GITHUB_OUTPUT"
           echo "Using Gradle project at $dir"
+          ls -la "$dir" | head -n 40
 
-      - name: Verify Gradle wrapper
+      - name: Ensure Gradle wrapper
         shell: bash
         run: |
           set -euo pipefail
           cd "${{ steps.proj.outputs.dir }}"
-          test -f ./gradlew || { echo "::error::gradlew missing"; exit 1; }
-          test -f ./gradle/wrapper/gradle-wrapper.jar || { echo "::error::gradle-wrapper.jar missing"; exit 1; }
-          test -f ./gradle/wrapper/gradle-wrapper.properties || { echo "::error::gradle-wrapper.properties missing"; exit 1; }
+          if [ ! -f ./gradlew ] || [ ! -f ./gradle/wrapper/gradle-wrapper.jar ]; then
+            echo "Wrapper missing — generating with Gradle 8.9"
+            gradle wrapper --gradle-version 8.9 --no-daemon
+          fi
           chmod +x ./gradlew
+          test -f ./gradlew
+          test -f ./gradle/wrapper/gradle-wrapper.jar
+          test -f ./gradle/wrapper/gradle-wrapper.properties
           ./gradlew --version
 
       - name: Optional release signing
