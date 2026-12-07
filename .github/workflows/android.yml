@@ -42,7 +42,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          ZIP_NAME="NOVA-LINK-0.9.4-AUDIT-FIX-TEST-FIX.zip"
+          ZIP_NAME="NOVA-LINK-0.9.4-AUDIT-FIX-SESSION-LABEL-FIX.zip"
           ZIP_FILE="$GITHUB_WORKSPACE/$ZIP_NAME"
 
           echo "Checking ZIP: $ZIP_NAME"
