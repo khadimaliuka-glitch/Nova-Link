@@ -42,10 +42,10 @@ jobs:
         run: |
           set -euo pipefail
 
-          ZIP_FILE="$GITHUB_WORKSPACE/NOVA-LINK-BACKEND-UPDATED.zip"
+          ZIP_FILE="$GITHUB_WORKSPACE/NOVA-LINK-0.9.4-AUDIT-FIX.zip"
 
           if [[ ! -s "$ZIP_FILE" ]]; then
-            echo "ERROR: NOVA-LINK-BACKEND-UPDATED.zip not found."
+            echo "ERROR: NOVA-LINK-0.9.4-AUDIT-FIX.zip not found in repository root."
             exit 1
           fi
 
@@ -163,7 +163,7 @@ jobs:
       - name: Upload NOVA LINK Debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: NOVA-LINK-BACKEND-UPDATED-DEBUG-APK
+          name: NOVA-LINK-0.9.4-DEBUG-APK
           path: |
             ${{ steps.apk.outputs.path }}
             ${{ steps.project.outputs.dir }}/apk-sha256.txt
