@@ -1,28 +1,26 @@
-name: Build NOVA LINK Android APK
+name: NOVA LINK Backend and Android CI
 
 on:
   push:
     branches:
       - main
-
   pull_request:
     branches:
       - main
-
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: android-build-${{ github.ref }}
+  group: novalink-ci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   build:
-    name: Build NOVA LINK Debug APK
+    name: Backend Tests and Android APK
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
 
     steps:
       - name: Checkout repository
@@ -34,32 +32,59 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v4
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
 
-      - name: Extract uploaded NOVA LINK ZIP
+      - name: Verify and extract updated ZIP
         shell: bash
         run: |
           set -euo pipefail
 
+          ZIP_FILE="$GITHUB_WORKSPACE/NOVA-LINK-BACKEND-UPDATED.zip"
+
+          if [[ ! -s "$ZIP_FILE" ]]; then
+            echo "ERROR: NOVA-LINK-BACKEND-UPDATED.zip not found."
+            exit 1
+          fi
+
+          unzip -t "$ZIP_FILE"
+
           mkdir -p "$GITHUB_WORKSPACE/.android-source"
 
-          ZIP_FILE="$(
-            find "$GITHUB_WORKSPACE" -maxdepth 2 -type f \
-              -iname 'NOVA-LINK-FINAL*.zip' \
-              -not -path '*/.git/*' |
-            sort -V | tail -n 1
-          )"
+          unzip -oq "$ZIP_FILE" \
+            -d "$GITHUB_WORKSPACE/.android-source"
 
-          if [[ -n "$ZIP_FILE" ]]; then
-            echo "Extracting: $ZIP_FILE"
+          echo "Updated ZIP extracted successfully."
 
-            unzip -oq "$ZIP_FILE" \
-              -d "$GITHUB_WORKSPACE/.android-source"
-          else
-            echo "No NOVA-LINK-FINAL ZIP found."
-            echo "Will use checked-out project files."
-          fi
+      - name: Verify backend files
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          BACKEND="$GITHUB_WORKSPACE/.android-source/backend"
+
+          test -s "$BACKEND/package.json"
+          test -s "$BACKEND/src/server.js"
+          test -d "$BACKEND/tests"
+
+          echo "Backend files verified."
+
+      - name: Install backend dependencies
+        working-directory: .android-source/backend
+        run: npm install --no-audit --no-fund
+
+      - name: Check backend syntax
+        working-directory: .android-source/backend
+        run: npm run check
+
+      - name: Run backend tests
+        working-directory: .android-source/backend
+        run: npm test
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
 
       - name: Install Android SDK 34
         shell: bash
@@ -76,85 +101,43 @@ jobs:
         run: |
           set -euo pipefail
 
-          PROJECT_DIR=""
+          ROOT="$GITHUB_WORKSPACE/.android-source"
 
-          for SEARCH_ROOT in \
-            "$GITHUB_WORKSPACE/.android-source" \
-            "$GITHUB_WORKSPACE"; do
+          test -s "$ROOT/settings.gradle.kts"
+          test -s "$ROOT/build.gradle.kts"
+          test -s "$ROOT/gradlew"
+          test -s "$ROOT/gradle/wrapper/gradle-wrapper.jar"
+          test -s "$ROOT/gradle/wrapper/gradle-wrapper.properties"
+          test -s "$ROOT/app/build.gradle.kts"
+          test -s "$ROOT/app/src/main/AndroidManifest.xml"
 
-            [[ -d "$SEARCH_ROOT" ]] || continue
+          echo "dir=$ROOT" >> "$GITHUB_OUTPUT"
 
-            while IFS= read -r SETTINGS_FILE; do
+          echo "Correct updated Android project detected."
 
-              CANDIDATE="$(dirname "$SETTINGS_FILE")"
-
-              if [[ -f "$CANDIDATE/settings.gradle.kts" &&
-                    -f "$CANDIDATE/build.gradle.kts" &&
-                    -f "$CANDIDATE/gradlew" &&
-                    -f "$CANDIDATE/gradle/wrapper/gradle-wrapper.jar" &&
-                    -f "$CANDIDATE/gradle/wrapper/gradle-wrapper.properties" &&
-                    -f "$CANDIDATE/app/build.gradle.kts" &&
-                    -f "$CANDIDATE/app/src/main/AndroidManifest.xml" ]]; then
-
-                PROJECT_DIR="$CANDIDATE"
-                break
-              fi
-
-            done < <(
-              find "$SEARCH_ROOT" -maxdepth 7 -type f \
-                -name settings.gradle.kts \
-                -not -path '*/.git/*' \
-                -not -path '*/.gradle/*'
-            )
-
-            [[ -n "$PROJECT_DIR" ]] && break
-          done
-
-          if [[ -z "$PROJECT_DIR" ]]; then
-            echo "ERROR: Complete NOVA LINK Android project not found."
-
-            echo "Settings files:"
-            find "$GITHUB_WORKSPACE" -maxdepth 7 \
-              -name settings.gradle.kts -print
-
-            echo "Gradle wrapper files:"
-            find "$GITHUB_WORKSPACE" -maxdepth 7 \
-              -name gradlew -print
-
-            echo "App build files:"
-            find "$GITHUB_WORKSPACE" -maxdepth 8 \
-              -path '*/app/build.gradle.kts' -print
-
-            exit 1
-          fi
-
-          echo "dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
-
-          echo "Android project found:"
-          echo "$PROJECT_DIR"
-
-      - name: Validate Gradle Wrapper
+      - name: Validate Gradle wrapper
         working-directory: ${{ steps.project.outputs.dir }}
         shell: bash
         run: |
           set -euo pipefail
 
           chmod +x gradlew
-
-          test -s gradle/wrapper/gradle-wrapper.jar
-          test -s gradle/wrapper/gradle-wrapper.properties
-
           ./gradlew --version --no-daemon
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Run Android unit tests
+        working-directory: ${{ steps.project.outputs.dir }}
+        run: |
+          ./gradlew \
+            --no-daemon \
+            --stacktrace \
+            :app:testDebugUnitTest
+
       - name: Build NOVA LINK Debug APK
         working-directory: ${{ steps.project.outputs.dir }}
-        shell: bash
         run: |
-          set -euo pipefail
-
           ./gradlew \
             --no-daemon \
             --stacktrace \
@@ -167,27 +150,23 @@ jobs:
         run: |
           set -euo pipefail
 
-          APK_FILE="app/build/outputs/apk/debug/app-debug.apk"
+          APK="app/build/outputs/apk/debug/app-debug.apk"
 
-          if [[ ! -s "$APK_FILE" ]]; then
-            echo "ERROR: APK was not generated."
+          test -s "$APK"
 
-            find app/build/outputs \
-              -maxdepth 5 -type f -print || true
+          sha256sum "$APK" | tee apk-sha256.txt
 
-            exit 1
-          fi
+          echo "path=$PWD/$APK" >> "$GITHUB_OUTPUT"
 
-          echo "path=$PWD/$APK_FILE" >> "$GITHUB_OUTPUT"
-
-          echo "APK generated successfully:"
-          ls -lh "$APK_FILE"
+          ls -lh "$APK"
 
       - name: Upload NOVA LINK Debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: NOVA-LINK-DEBUG-APK
-          path: ${{ steps.apk.outputs.path }}
+          name: NOVA-LINK-BACKEND-UPDATED-DEBUG-APK
+          path: |
+            ${{ steps.apk.outputs.path }}
+            ${{ steps.project.outputs.dir }}/apk-sha256.txt
           if-no-files-found: error
           retention-days: 14
           
