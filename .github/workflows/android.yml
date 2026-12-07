@@ -37,7 +37,10 @@ jobs:
       - name: Set Up Android SDK
         uses: android-actions/setup-android@v4
         with:
-          packages: platform-tools
+          packages: |
+            platform-tools
+            platforms;android-35
+            build-tools;35.0.0
 
       - name: Extract Android Project ZIP
         shell: bash
@@ -49,25 +52,18 @@ jobs:
           ZIP_FILE="$(find "$GITHUB_WORKSPACE" \
             -maxdepth 3 -type f \
             -iname 'NOVA-LINK-FINAL.zip' \
+            -not -path '*/.git/*' \
             -print -quit)"
 
-          if [[ -z "$ZIP_FILE" ]]; then
-            ZIP_FILE="$(find "$GITHUB_WORKSPACE" \
-              -maxdepth 3 -type f \
-              -iname '*.zip' \
-              -not -path '*/.git/*' \
-              -print -quit)"
-          fi
-
           if [[ -n "$ZIP_FILE" ]]; then
-            echo "ZIP found: $ZIP_FILE"
-            unzip -q "$ZIP_FILE" -d "$GITHUB_WORKSPACE/.android-source"
-            echo "ZIP extraction completed."
+            echo "Extracting: $ZIP_FILE"
+            unzip -oq "$ZIP_FILE" \
+              -d "$GITHUB_WORKSPACE/.android-source"
           else
-            echo "No ZIP found. Checking repository source files."
+            echo "No project ZIP found. Checking repository files."
           fi
 
-      - name: Detect Android Project Root
+      - name: Detect Android Project
         id: project
         shell: bash
         run: |
@@ -75,54 +71,54 @@ jobs:
 
           PROJECT_DIR=""
 
-          while IFS= read -r file; do
-            dir="$(dirname "$file")"
+          for SEARCH_DIR in \
+            "$GITHUB_WORKSPACE/.android-source" \
+            "$GITHUB_WORKSPACE"; do
 
-            if [[ -f "$dir/gradle/wrapper/gradle-wrapper.jar" &&
-                  -f "$dir/gradle/wrapper/gradle-wrapper.properties" &&
-                  ( -f "$dir/settings.gradle" ||
-                    -f "$dir/settings.gradle.kts" ) ]]; then
+            while IFS= read -r SETTINGS; do
+              DIR="$(dirname "$SETTINGS")"
 
-              PROJECT_DIR="$dir"
+              if [[ -f "$DIR/app/build.gradle.kts" ||
+                    -f "$DIR/app/build.gradle" ]]; then
+                PROJECT_DIR="$DIR"
+                break
+              fi
+            done < <(
+              find "$SEARCH_DIR" \
+                -type f \
+                \( -name settings.gradle \
+                -o -name settings.gradle.kts \) \
+                -not -path '*/.git/*' \
+                -not -path '*/.gradle/*'
+            )
+
+            if [[ -n "$PROJECT_DIR" ]]; then
               break
             fi
-          done < <(
-            find "$GITHUB_WORKSPACE" \
-              -type f -name gradlew \
-              -not -path '*/.git/*' \
-              -not -path '*/.gradle/*'
-          )
+          done
 
           if [[ -z "$PROJECT_DIR" ]]; then
-            echo "ERROR: Android project not found."
-            echo "Checking available Gradle files:"
-            find "$GITHUB_WORKSPACE" -maxdepth 6 \
-              \( -name gradlew \
-              -o -name settings.gradle \
-              -o -name settings.gradle.kts \) \
+            echo "ERROR: Android app module not found."
+            echo "Available Gradle files:"
+            find "$GITHUB_WORKSPACE" -maxdepth 7 \
+              \( -name settings.gradle \
+              -o -name settings.gradle.kts \
+              -o -name build.gradle \
+              -o -name build.gradle.kts \) \
               -print
             exit 1
           fi
 
           echo "dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
-          echo "Android project found: $PROJECT_DIR"
+          echo "Android project: $PROJECT_DIR"
 
-      - name: Validate Gradle Wrapper
-        working-directory: ${{ steps.project.outputs.dir }}
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          test -f gradlew
-          test -f gradle/wrapper/gradle-wrapper.jar
-          test -f gradle/wrapper/gradle-wrapper.properties
-
-          chmod +x gradlew
-
-          ./gradlew --version
-
-      - name: Set Up Gradle
+      - name: Set Up Gradle 8.9
         uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Check Gradle
+        run: gradle --version
 
       - name: Build Debug APK
         working-directory: ${{ steps.project.outputs.dir }}
@@ -130,7 +126,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          ./gradlew assembleDebug \
+          gradle assembleDebug \
             --no-daemon \
             --stacktrace
 
@@ -141,10 +137,8 @@ jobs:
         run: |
           set -euo pipefail
 
-          APK="$(find "$PWD" \
-            -type f \
-            -path '*/build/outputs/apk/*' \
-            -name '*.apk' \
+          APK="$(find app/build/outputs/apk \
+            -type f -name '*.apk' \
             -print -quit)"
 
           if [[ -z "$APK" ]]; then
@@ -152,8 +146,8 @@ jobs:
             exit 1
           fi
 
-          echo "apk=$APK" >> "$GITHUB_OUTPUT"
-          echo "APK generated: $APK"
+          echo "apk=$PWD/$APK" >> "$GITHUB_OUTPUT"
+          echo "APK generated successfully: $APK"
 
       - name: Upload NOVA LINK APK
         uses: actions/upload-artifact@v4
