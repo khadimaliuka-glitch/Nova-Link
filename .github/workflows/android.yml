@@ -27,7 +27,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up Java 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
@@ -42,13 +42,19 @@ jobs:
         run: |
           set -euo pipefail
 
-          ZIP_FILE="$GITHUB_WORKSPACE/NOVA-LINK-0.9.4-AUDIT-FIX.zip"
+          ZIP_NAME="NOVA-LINK-0.9.4-AUDIT-FIX-TEST-FIX.zip"
+          ZIP_FILE="$GITHUB_WORKSPACE/$ZIP_NAME"
+
+          echo "Checking ZIP: $ZIP_NAME"
 
           if [[ ! -s "$ZIP_FILE" ]]; then
-            echo "ERROR: NOVA-LINK-0.9.4-AUDIT-FIX.zip not found in repository root."
+            echo "ERROR: Expected ZIP not found in repository root."
+            echo "Files available in repository root:"
+            find "$GITHUB_WORKSPACE" -maxdepth 1 -type f -printf '%f\n'
             exit 1
           fi
 
+          echo "ZIP file found."
           unzip -t "$ZIP_FILE"
 
           mkdir -p "$GITHUB_WORKSPACE/.android-source"
@@ -56,19 +62,29 @@ jobs:
           unzip -oq "$ZIP_FILE" \
             -d "$GITHUB_WORKSPACE/.android-source"
 
-          echo "Updated ZIP extracted successfully."
+          echo "ZIP extracted successfully."
 
-      - name: Verify backend files
+      - name: Verify Android project and backend files
         shell: bash
         run: |
           set -euo pipefail
 
-          BACKEND="$GITHUB_WORKSPACE/.android-source/backend"
+          ROOT="$GITHUB_WORKSPACE/.android-source"
+          BACKEND="$ROOT/backend"
+
+          test -s "$ROOT/settings.gradle.kts"
+          test -s "$ROOT/build.gradle.kts"
+          test -s "$ROOT/gradlew"
+          test -s "$ROOT/gradle/wrapper/gradle-wrapper.jar"
+          test -s "$ROOT/gradle/wrapper/gradle-wrapper.properties"
+          test -s "$ROOT/app/build.gradle.kts"
+          test -s "$ROOT/app/src/main/AndroidManifest.xml"
 
           test -s "$BACKEND/package.json"
           test -s "$BACKEND/src/server.js"
           test -d "$BACKEND/tests"
 
+          echo "Android project verified."
           echo "Backend files verified."
 
       - name: Install backend dependencies
@@ -95,28 +111,8 @@ jobs:
             "platforms;android-34" \
             "build-tools;34.0.0"
 
-      - name: Detect Android project
-        id: project
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          ROOT="$GITHUB_WORKSPACE/.android-source"
-
-          test -s "$ROOT/settings.gradle.kts"
-          test -s "$ROOT/build.gradle.kts"
-          test -s "$ROOT/gradlew"
-          test -s "$ROOT/gradle/wrapper/gradle-wrapper.jar"
-          test -s "$ROOT/gradle/wrapper/gradle-wrapper.properties"
-          test -s "$ROOT/app/build.gradle.kts"
-          test -s "$ROOT/app/src/main/AndroidManifest.xml"
-
-          echo "dir=$ROOT" >> "$GITHUB_OUTPUT"
-
-          echo "Correct updated Android project detected."
-
       - name: Validate Gradle wrapper
-        working-directory: ${{ steps.project.outputs.dir }}
+        working-directory: .android-source
         shell: bash
         run: |
           set -euo pipefail
@@ -128,7 +124,7 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Run Android unit tests
-        working-directory: ${{ steps.project.outputs.dir }}
+        working-directory: .android-source
         run: |
           ./gradlew \
             --no-daemon \
@@ -136,16 +132,16 @@ jobs:
             :app:testDebugUnitTest
 
       - name: Build NOVA LINK Debug APK
-        working-directory: ${{ steps.project.outputs.dir }}
+        working-directory: .android-source
         run: |
           ./gradlew \
             --no-daemon \
             --stacktrace \
             :app:assembleDebug
 
-      - name: Verify APK
+      - name: Verify APK and calculate SHA256
         id: apk
-        working-directory: ${{ steps.project.outputs.dir }}
+        working-directory: .android-source
         shell: bash
         run: |
           set -euo pipefail
@@ -166,7 +162,7 @@ jobs:
           name: NOVA-LINK-0.9.4-DEBUG-APK
           path: |
             ${{ steps.apk.outputs.path }}
-            ${{ steps.project.outputs.dir }}/apk-sha256.txt
+            ${{ github.workspace }}/.android-source/apk-sha256.txt
           if-no-files-found: error
           retention-days: 14
           
