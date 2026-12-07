@@ -1,4 +1,4 @@
-name: Build NOVA LINK APK
+name: Build NOVA LINK Android APK
 
 on:
   push:
@@ -22,7 +22,7 @@ jobs:
   build:
     name: Build NOVA LINK Android APK
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 45
 
     steps:
       - name: Checkout Repository
@@ -39,6 +39,34 @@ jobs:
         with:
           packages: platform-tools
 
+      - name: Extract Android Project ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mkdir -p "$GITHUB_WORKSPACE/.android-source"
+
+          ZIP_FILE="$(find "$GITHUB_WORKSPACE" \
+            -maxdepth 3 -type f \
+            -iname 'NOVA-LINK-FINAL.zip' \
+            -print -quit)"
+
+          if [[ -z "$ZIP_FILE" ]]; then
+            ZIP_FILE="$(find "$GITHUB_WORKSPACE" \
+              -maxdepth 3 -type f \
+              -iname '*.zip' \
+              -not -path '*/.git/*' \
+              -print -quit)"
+          fi
+
+          if [[ -n "$ZIP_FILE" ]]; then
+            echo "ZIP found: $ZIP_FILE"
+            unzip -q "$ZIP_FILE" -d "$GITHUB_WORKSPACE/.android-source"
+            echo "ZIP extraction completed."
+          else
+            echo "No ZIP found. Checking repository source files."
+          fi
+
       - name: Detect Android Project Root
         id: project
         shell: bash
@@ -50,27 +78,34 @@ jobs:
           while IFS= read -r file; do
             dir="$(dirname "$file")"
 
-            if [[ -f "$dir/gradlew" &&
-                  -f "$dir/gradle/wrapper/gradle-wrapper.jar" &&
-                  -f "$dir/gradle/wrapper/gradle-wrapper.properties" ]]; then
+            if [[ -f "$dir/gradle/wrapper/gradle-wrapper.jar" &&
+                  -f "$dir/gradle/wrapper/gradle-wrapper.properties" &&
+                  ( -f "$dir/settings.gradle" ||
+                    -f "$dir/settings.gradle.kts" ) ]]; then
+
               PROJECT_DIR="$dir"
               break
             fi
           done < <(
-            find . -maxdepth 6 -type f \
-              \( -name settings.gradle -o -name settings.gradle.kts \)
+            find "$GITHUB_WORKSPACE" \
+              -type f -name gradlew \
+              -not -path '*/.git/*' \
+              -not -path '*/.gradle/*'
           )
 
           if [[ -z "$PROJECT_DIR" ]]; then
-            echo "ERROR: Android project or Gradle Wrapper not found."
+            echo "ERROR: Android project not found."
+            echo "Checking available Gradle files:"
+            find "$GITHUB_WORKSPACE" -maxdepth 6 \
+              \( -name gradlew \
+              -o -name settings.gradle \
+              -o -name settings.gradle.kts \) \
+              -print
             exit 1
           fi
 
-          PROJECT_DIR="${PROJECT_DIR#./}"
-
           echo "dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
-
-          echo "Project root: $PROJECT_DIR"
+          echo "Android project found: $PROJECT_DIR"
 
       - name: Validate Gradle Wrapper
         working-directory: ${{ steps.project.outputs.dir }}
@@ -83,8 +118,6 @@ jobs:
           test -f gradle/wrapper/gradle-wrapper.properties
 
           chmod +x gradlew
-
-          echo "Gradle Wrapper validation successful."
 
           ./gradlew --version
 
@@ -108,9 +141,11 @@ jobs:
         run: |
           set -euo pipefail
 
-          APK="$(find . -type f \
+          APK="$(find "$PWD" \
+            -type f \
             -path '*/build/outputs/apk/*' \
-            -name '*.apk' | head -n 1)"
+            -name '*.apk' \
+            -print -quit)"
 
           if [[ -z "$APK" ]]; then
             echo "ERROR: APK was not generated."
@@ -118,15 +153,13 @@ jobs:
           fi
 
           echo "apk=$APK" >> "$GITHUB_OUTPUT"
-
-          echo "APK successfully generated:"
-          echo "$APK"
+          echo "APK generated: $APK"
 
       - name: Upload NOVA LINK APK
         uses: actions/upload-artifact@v4
         with:
           name: NOVA-LINK-DEBUG-APK
-          path: ${{ steps.project.outputs.dir }}/${{ steps.verify.outputs.apk }}
+          path: ${{ steps.verify.outputs.apk }}
           if-no-files-found: error
           retention-days: 14
           
