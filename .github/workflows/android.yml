@@ -1,12 +1,14 @@
-name: NOVA LINK Android Build
+name: Build NOVA LINK APK
 
 on:
   push:
     branches:
       - main
+
   pull_request:
     branches:
       - main
+
   workflow_dispatch:
 
 permissions:
@@ -18,9 +20,9 @@ concurrency:
 
 jobs:
   build:
-    name: Build NOVA LINK APK
+    name: Build NOVA LINK Android APK
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
 
     steps:
       - name: Checkout Repository
@@ -33,7 +35,9 @@ jobs:
           java-version: '17'
 
       - name: Set Up Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools
 
       - name: Detect Android Project Root
         id: project
@@ -47,22 +51,26 @@ jobs:
             dir="$(dirname "$file")"
 
             if [[ -f "$dir/gradlew" &&
-                  -f "$dir/gradle/wrapper/gradle-wrapper.jar" ]]; then
+                  -f "$dir/gradle/wrapper/gradle-wrapper.jar" &&
+                  -f "$dir/gradle/wrapper/gradle-wrapper.properties" ]]; then
               PROJECT_DIR="$dir"
               break
             fi
-          done < <(find . -maxdepth 5 \
-            \( -name settings.gradle -o -name settings.gradle.kts \) \
-            -type f)
+          done < <(
+            find . -maxdepth 6 -type f \
+              \( -name settings.gradle -o -name settings.gradle.kts \)
+          )
 
           if [[ -z "$PROJECT_DIR" ]]; then
-            echo "ERROR: Android Gradle project or Gradle Wrapper not found."
+            echo "ERROR: Android project or Gradle Wrapper not found."
             exit 1
           fi
 
           PROJECT_DIR="${PROJECT_DIR#./}"
+
           echo "dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
-          echo "Android project found: $PROJECT_DIR"
+
+          echo "Project root: $PROJECT_DIR"
 
       - name: Validate Gradle Wrapper
         working-directory: ${{ steps.project.outputs.dir }}
@@ -75,6 +83,9 @@ jobs:
           test -f gradle/wrapper/gradle-wrapper.properties
 
           chmod +x gradlew
+
+          echo "Gradle Wrapper validation successful."
+
           ./gradlew --version
 
       - name: Set Up Gradle
@@ -82,29 +93,40 @@ jobs:
 
       - name: Build Debug APK
         working-directory: ${{ steps.project.outputs.dir }}
-        run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          ./gradlew assembleDebug \
+            --no-daemon \
+            --stacktrace
 
       - name: Verify APK
+        id: verify
         working-directory: ${{ steps.project.outputs.dir }}
         shell: bash
         run: |
           set -euo pipefail
 
-          APK="$(find app/build/outputs/apk \
-            -type f -name '*.apk' | head -n 1)"
+          APK="$(find . -type f \
+            -path '*/build/outputs/apk/*' \
+            -name '*.apk' | head -n 1)"
 
           if [[ -z "$APK" ]]; then
             echo "ERROR: APK was not generated."
             exit 1
           fi
 
-          echo "APK generated successfully: $APK"
+          echo "apk=$APK" >> "$GITHUB_OUTPUT"
 
-      - name: Upload Debug APK
+          echo "APK successfully generated:"
+          echo "$APK"
+
+      - name: Upload NOVA LINK APK
         uses: actions/upload-artifact@v4
         with:
           name: NOVA-LINK-DEBUG-APK
-          path: ${{ steps.project.outputs.dir }}/app/build/outputs/apk/**/*.apk
+          path: ${{ steps.project.outputs.dir }}/${{ steps.verify.outputs.apk }}
           if-no-files-found: error
           retention-days: 14
           
